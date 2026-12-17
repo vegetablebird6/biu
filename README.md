@@ -4,6 +4,14 @@ biu 把聊天里的任务交给本机 Agent CLI。当前对话里的 Agent 是 *
 
 任务生命周期、续接和权限边界见[设计说明](DESIGN.md)。
 
+## 本机任务看板
+
+安装 biu 后运行 `biu web`，默认打开浏览器。若尚未加入 PATH，可在可执行文件所在目录运行 `./biu web`（Windows PowerShell 为 `.\biu.exe web`）。加 `--no-open` 可手动打开终端中的完整地址，按 `Ctrl+C` 停止看板。
+
+看板内嵌在可执行文件中，可查看当前 `BIU_HOME`（默认 `~/.biu`）的任务列表、历轮结果和日志尾部。启动地址含本次运行的访问凭证，请保留在本机。
+
+用「清理任务」按更新时间筛选，勾选后确认。已完成、失败、已停止和受阻的任务可清理。删除会永久移除所选任务的所有轮次和日志，之后无法按任务 ID 查看或重开，任务改过的代码和文件会保留。勾选后若任务的状态、轮次或更新时间变化，清理会报告冲突，刷新核对后可重新勾选。
+
 ## 安装
 
 构建目标为 Linux amd64/arm64、macOS arm64 和 Windows amd64。CI 为这四个目标配置了原生 runner，用模拟 Worker 回归 biu，并做静态检查和打包。各目标的实际运行状态见 [GitHub Actions](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml)。真实 Codex 和 TRAE CLI 联调在 macOS arm64 上验证，其他环境可按[真实 CLI 验收步骤](TESTING.md#真实聊天检查点)检查。
@@ -73,7 +81,13 @@ if (!(Test-Path -LiteralPath $biuConfig)) {
 & "$HOME\.biu\bin\biu.exe" --help
 ```
 
-可以把 `~/.biu/bin` 加入 PATH 以使用短命令。Agent 使用专用技能目录时，按该工具的方式安装 [biu Skill](skills/biu/SKILL.md)。升级前先按[旧配置迁移说明](WORKERS.md#迁移旧配置)更新个人配置，再重装二进制和 Skill、开新对话加载规则。重装会保留已有配置。
+可以把 `~/.biu/bin` 加入 PATH 以使用短命令。Agent 使用专用技能目录时，按该工具的方式安装 [biu Skill](skills/biu/SKILL.md)。
+
+### 从 v1.0.0 升级到 v1.1.0
+
+等当前任务结束后，备份已安装的可执行文件，再用新版安装包中对应平台的可执行文件替换。沿用原有 `BIU_HOME`、配置、任务记录和已安装的 Skill，当前聊天可继续使用。
+
+用替换后的可执行文件运行 `biu web`，确认看板能打开并显示已有任务。需要回退时，按 `Ctrl+C` 退出看板，再恢复备份的可执行文件。回退无法找回已删除的任务记录。
 
 ## 在聊天里使用
 
@@ -221,18 +235,6 @@ stateDiagram-v2
     failed --> running: reopen --fresh 新一轮
     stopped --> running: reopen --fresh 新一轮
 ```
-
-### 本机任务看板
-
-看板内嵌在 `biu`（Windows 为 `biu.exe`）中。安装后运行 `biu web` 即可使用。也可以在可执行文件目录运行 `./biu web`（Windows PowerShell 为 `.\biu.exe web`）。默认打开浏览器。加 `--no-open` 可手动打开终端输出的完整地址。按 `Ctrl+C` 停止看板。
-
-看板读取当前 `BIU_HOME`（默认 `~/.biu`）的任务状态、历史轮次和日志尾部。时间取本地记录的文件时间，部分旧记录没有起止时间。看板通过 `127.0.0.1` 的随机端口提供页面和接口。启动地址含本次运行的访问凭证，日志和任务内容也可能包含敏感信息，请保留在本机。
-
-点击「清理任务」可按更新时间筛选并选中任务，确认后批量删除。只能删除已完成、失败、已停止或受阻的任务。此操作永久删除所选任务的所有轮次和日志，之后无法按任务 ID 查看或重开。任务改过的代码和文件会保留。
-
-直接运行 `go build .` 会使用仓库里的 `internal/webapi/console.zip` 看板快照。要把独立前端项目 `biu-web` 的新版本打进可执行文件，将两个项目放在同一级，在 `../biu-web` 运行 `npm run build`。构建会更新快照，并在 `../biu-web/dist/` 生成本机可执行文件。发布前端更新时，将对应的快照与后端改动一同纳入版本管理。
-
-开发联调时，可在前端目录运行 `npm start`，在本仓库另开终端运行 `go run . serve`，再打开后者输出的完整地址。前端使用其他端口时，给 `serve` 传 `--origin http://127.0.0.1:端口`。
 
 ## 卸载
 

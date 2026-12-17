@@ -9,7 +9,7 @@ go vet ./...
 
 `go test -count=1 -run '^TestPortableCLI$' -v ./integration` 可单独在 Windows PowerShell、Linux 或 macOS 运行跨平台用例。该用例在临时目录构建并调用真实 biu 可执行文件，用 Go 程序模拟 Worker，检查规则前缀、UTF-8 请求、任务状态、写入、日志、续接策略、进程树停止、超时和删除。Windows 用例实际执行 PowerShell 前缀。原有 POSIX 回归在 macOS 和 Linux 运行，依赖 macOS 系统沙箱的模拟只读用例在 macOS 运行。真实 Worker CLI 的启动、权限和续接，以及 Router 的自然语言判断，用下文的手动场景核对。
 
-`go test -count=1 -run 'TestTaskView|TestWeb|TestAPIBoundary|TestValidOrigin' ./internal/task ./internal/webapi` 检查看板的任务查询、历史日志、内嵌静态资源白名单、同源访问和开发联调 CORS。
+`go test -count=1 -run 'TestTaskView|TestWeb|TestAPIBoundary|TestValidOrigin|TestDeleteAPI' ./internal/task ./internal/webapi` 检查看板的任务查询、历史日志、清理冲突、内嵌资源和 HTTP 访问边界。
 
 ## 自动回归检查点
 
@@ -26,11 +26,17 @@ go vet ./...
 
 ## 打包
 
-在同级 `biu-web` 仓库运行 `npm run build` 可刷新看板快照并构建。将 `dist/` 里的 `biu`（Windows 为 `biu.exe`）单独复制到空目录，使用指向临时目录的 `BIU_HOME` 运行 `./biu web --no-open`（Windows PowerShell 为 `.\biu.exe web --no-open`）。确认浏览器未自动打开，再手动打开输出的完整地址，核对页面和任务列表。准备测试任务后核对详情、日志和清理结果。停止后去掉 `--no-open` 再启动，核对默认浏览器能打开页面。同样可用单独运行 `go build .` 生成的可执行文件验证。
-
 [Test and package biu](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml) 为 Linux amd64/arm64、macOS arm64 和 Windows amd64 配置原生 runner。工作流运行自动回归和静态检查，各目标通过后保存对应的 Artifacts。下载并解压内层安装包，Windows 使用 `biu-windows-amd64.zip`，Linux 和 macOS 使用对应架构的 `biu-*.tar.gz`。
 
 在本机打包可按 [README 的源码构建命令](README.md#手动安装)构建当前平台二进制，再把它和 `README.md`、`DESIGN.md`、`WORKERS.md`、`TESTING.md`、`router-rules.md`、`skills/biu/SKILL.md`，以及 `profiles/codex`、`profiles/traecli` 各自的 `config.json` 和 `custom.json` 一起压缩，保留目录结构。Unix 的 tar.gz 会保留二进制的可执行权限。用新目录解压并核对文档链接和四份配置，再按 README 安装并运行 `biu --help` 验证。
+
+### 看板构建与联调
+
+在 biu 仓库运行 `go build .` 会嵌入仓库内的 `internal/webapi/console.zip`。更新前端时，把独立的 `biu-web` 放在同一级，在前端目录运行 `npm run build`。它会刷新后端资源快照，并在前端 `dist/` 生成单个可执行文件。发布时把对应的资源快照纳入后端版本管理。
+
+前端目录运行 `npm test` 可验证访问边界和清理交互。联调时在前端目录运行 `npm start`，另开终端在 biu 仓库运行 `go run . serve`，打开后者输出的完整地址。若前端端口有改动，给 `serve` 传 `--origin http://127.0.0.1:实际端口`。
+
+验收单文件交付时，把二进制单独复制到空目录，使用指向临时目录的 `BIU_HOME`。从该目录运行 `./biu web --no-open`（Windows PowerShell 为 `.\biu.exe web --no-open`），手动打开输出地址。重启时去掉 `--no-open`，确认默认浏览器能打开页面。准备测试任务核对详情、历轮日志及批量清理，验证只移除所选任务的记录，样例工作区文件仍可读取。
 
 ## 真实聊天检查点
 
