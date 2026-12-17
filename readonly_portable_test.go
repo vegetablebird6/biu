@@ -13,9 +13,18 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("portable read-only guard is for Linux and Windows")
 	}
-	install := t.TempDir()
-	repo := t.TempDir()
-	scratch := t.TempDir()
+	root, err := canonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := filepath.Join(root, "install")
+	repo := filepath.Join(root, "repository")
+	scratch := filepath.Join(root, "scratch")
+	for _, dir := range []string{install, repo, scratch} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	codexHome := filepath.Join(install, "codex-home")
 	traeHome := filepath.Join(install, "trae-home")
 	t.Setenv("CODEX_HOME", codexHome)

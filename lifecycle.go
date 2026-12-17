@@ -62,8 +62,7 @@ func readFeedback(in io.Reader) (string, error) {
 	var input struct {
 		Feedback string `json:"feedback"`
 	}
-	dec := json.NewDecoder(in)
-	dec.DisallowUnknownFields()
+	dec := newRequestDecoder(in)
 	if err := dec.Decode(&input); err != nil {
 		return "", fmt.Errorf("invalid reopen input: %w", err)
 	}

@@ -24,7 +24,7 @@ go vet ./...
 
 ## 打包
 
-[Test and package biu](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml) 为 Windows amd64、Linux amd64/arm64 和 macOS amd64/arm64 配置原生 runner。工作流运行自动回归和静态检查，各目标通过后保存对应的 Artifacts。下载并解压内层安装包，Windows 使用 `biu-windows-amd64.zip`，Linux 和 macOS 使用对应架构的 `biu-*.tar.gz`。
+[Test and package biu](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml) 为 Linux amd64/arm64、macOS arm64 和 Windows amd64 配置原生 runner。工作流运行自动回归和静态检查，各目标通过后保存对应的 Artifacts。下载并解压内层安装包，Windows 使用 `biu-windows-amd64.zip`，Linux 和 macOS 使用对应架构的 `biu-*.tar.gz`。
 
 在本机打包可按 [README 的源码构建命令](README.md#手动安装)构建当前平台二进制，再把它和 `README.md`、`DESIGN.md`、`WORKERS.md`、`TESTING.md`、`router-rules.md`、`skills/biu/SKILL.md`，以及 `profiles/codex`、`profiles/traecli` 各自的 `config.json` 和 `custom.json` 一起压缩，保留目录结构。Unix 的 tar.gz 会保留二进制的可执行权限。用新目录解压并核对文档链接和四份配置，再按 README 安装并运行 `biu --help` 验证。
 

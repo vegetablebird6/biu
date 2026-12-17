@@ -31,8 +31,8 @@ func deleteTask(home, id string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := physicalDirectory(string(t)); err != nil {
-		return fmt.Errorf("task %s: %w", id, err)
+	if err := t.checkDirectory(); err != nil {
+		return err
 	}
 	err = t.withState(func(s *state) (bool, error) {
 		worker, err := t.lockExitedWorker(s)

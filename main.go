@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,7 +125,7 @@ func run(args []string) error {
 		fmt.Println("deleted")
 		return nil
 	case "status", "stop":
-		t, err := findTask(home, args[1])
+		t, err := taskPath(home, args[1])
 		if err != nil {
 			return err
 		}
@@ -206,16 +207,27 @@ func findTask(home, id string) (task, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := physicalDirectory(string(t)); err != nil {
-		return "", fmt.Errorf("task %s: %w", id, err)
+	if err := t.checkDirectory(); err != nil {
+		return "", err
 	}
 	return t, nil
 }
 
+func newRequestDecoder(in io.Reader) *json.Decoder {
+	// Windows PowerShell may prefix a UTF-8 pipeline value with a BOM.
+	const bom = "\ufeff"
+	input := bufio.NewReader(in)
+	if prefix, _ := input.Peek(len(bom)); string(prefix) == bom {
+		_, _ = input.Discard(len(bom))
+	}
+	dec := json.NewDecoder(input)
+	dec.DisallowUnknownFields()
+	return dec
+}
+
 func readRequest(in io.Reader) (request, error) {
 	var r request
-	dec := json.NewDecoder(in)
-	dec.DisallowUnknownFields()
+	dec := newRequestDecoder(in)
 	if err := dec.Decode(&r); err != nil {
 		return r, fmt.Errorf("invalid run input: %w", err)
 	}

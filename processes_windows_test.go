@@ -79,7 +79,10 @@ func TestWindowsLock(t *testing.T) {
 }
 
 func TestWindowsCommandAndScope(t *testing.T) {
-	root := t.TempDir()
+	root, err := canonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	project := filepath.Join(root, "Project")
 	standalone := filepath.Join(project, "Native tools")
 	shims := filepath.Join(root, "Shims")

@@ -128,7 +128,7 @@ Windows PowerShell
 }
 ```
 
-成功时 `status` 返回 `succeeded`，`worker` 为 `traecli-worker`。结果应列出与 README 一致的 Windows、Linux 和 macOS 构建目标。
+成功时 `status` 返回 `succeeded`，`worker` 为 `traecli-worker`。结果应列出与 README 一致的 Linux amd64/arm64、macOS arm64 和 Windows amd64 构建目标。
 
 ### 续接任务
 

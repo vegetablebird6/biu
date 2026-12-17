@@ -23,6 +23,13 @@ func (t task) id() string {
 	return filepath.Base(string(t))
 }
 
+func (t task) checkDirectory() error {
+	if err := physicalDirectory(string(t)); err != nil {
+		return fmt.Errorf("task %s: %w", t.id(), err)
+	}
+	return nil
+}
+
 func (t task) roundDir(round int) task {
 	if round <= 1 {
 		return t
@@ -128,12 +135,15 @@ func (t task) readState() (state, error) {
 
 func (t task) withClientState(fn func(*state) (bool, error)) error {
 	// Do not observe a dispatch between publishing its state and launching the Worker.
-	// Windows also needs this lock to keep readers out while deleting a task directory.
+	// Keep directory checks and lock access serialized with deletion.
 	f, err := lock(t.path("..", "..", "start.lock"), 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if err := t.checkDirectory(); err != nil {
+		return err
+	}
 	return t.withState(fn)
 }
 

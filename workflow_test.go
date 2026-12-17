@@ -624,7 +624,14 @@ func TestInterruptedStopDoesNotSignalReusedGroup(t *testing.T) {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	record := task(t.TempDir())
+	root, err := canonicalPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := task(filepath.Join(root, "tasks", "task-123"))
+	if err := os.MkdirAll(string(record), 0700); err != nil {
+		t.Fatal(err)
+	}
 	s := state{Status: "running", RolePID: cmd.Process.Pid}
 	if err := writeJSON(record.path("state.json"), s); err != nil {
 		t.Fatal(err)
