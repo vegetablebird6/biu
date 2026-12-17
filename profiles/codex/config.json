@@ -1,0 +1,20 @@
+{
+  "default_worker": "codex",
+  "workers": [
+    {
+      "name": "codex",
+      "session": "codex",
+      "command": [
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-c",
+        "model_reasoning_effort=\"medium\"",
+        "-s",
+        "{sandbox}",
+        "-"
+      ]
+    }
+  ]
+}
