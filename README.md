@@ -1,24 +1,75 @@
 # biu
 
-用 `biu` 开启一个聊天，之后直接说目标、补需求或追问结果。当前对话中的 Agent 是 Router，负责派工、跟进和交付。Worker 按授权读源码、做改动、跑测试，并交回证据和未测项。biu 在本机运行 Worker，为每次调用保留任务号、结果和日志。
+biu 把一个聊天里的需求交给本机 Agent CLI 执行。你只需在同一个聊天里提需求、补充或追问。当前聊天里的 Agent 是 **Router**，负责派工、跟进和交付。**Worker** 按本轮授权读源码、改代码、跑测试，并交回证据。biu 为每次派工记录任务号、结果和日志。
 
-## 安装与使用
+## 快速安装
 
-需要 macOS、Go 1.22 或更新版本、Xcode Command Line Tools，以及已安装并完成必要登录的 Worker CLI。在 biu 源码目录执行以下命令。已有配置会保留。
+### 让 Agent 帮你安装
 
-```sh
-mkdir -p "$HOME/.biu/bin" "$HOME/.agents/skills/biu"
-CGO_ENABLED=1 go build -o "$HOME/.biu/bin/biu" .
-if [ ! -e "$HOME/.biu/config.json" ] && [ ! -L "$HOME/.biu/config.json" ]; then
-  cp -n profiles/codex/config.json "$HOME/.biu/config.json"
-fi
-install -m 0644 skills/biu/SKILL.md "$HOME/.agents/skills/biu/SKILL.md"
-"$HOME/.biu/bin/biu" --help
+把这段发给能使用本机终端的 Agent。
+
+```text
+请按公开仓库的 README 安装 biu CLI 和 Skill。
+https://github.com/vegetablebird6/biu
+保留已有配置。首次安装时，默认 Worker 用 Codex。
+确认终端可用的 biu 路径，再用只读任务检查该仓库的 go.mod。
+查 status 后告诉我任务号、实测结果和遇到的错误。
+若缺少 Worker 登录或权限，请说明卡点，不要索要密钥或自行更改权限。
 ```
 
-首次安装会复制 [Codex 配置示例](profiles/codex/config.json)。确认 `~/.biu/config.json` 中的默认 Worker 和 CLI 可执行文件路径适用于本机。模型默认由 CLI 选择。Router 和 Worker 可以用不同的兼容工具，也可以用同款工具的不同会话。
+想用其他 Worker，只需把提示词里的 `Codex` 换成工具名和模型，例如 `TRAE CLI（DeepSeek V4.1 Flash 1214）`。[TRAE CLI 配置示例](profiles/traecli/config.json)
 
-在业务项目的新聊天发送「biu，给导入工具加一条校验，缺少必填列时指出列名」，也可以显式选择 biu 技能后直接说需求。每个聊天启用一次。Router 会在约定的开发目录主动派 Worker 实现和自测。只想了解现状、比较仓库或出方案时，Router 用只读 Worker。首次派工用默认 Worker，用户也可以点名已配置的 Worker。
+### 手动安装
+
+需要 macOS、Git、Go 1.22 或更新版本、Xcode Command Line Tools，以及已安装并登录的 Worker CLI。
+
+```sh
+git clone https://github.com/vegetablebird6/biu.git && cd biu
+```
+
+在 biu 源码目录执行以下命令。首次安装默认使用 [Codex 配置示例](profiles/codex/config.json)。想用 [TRAE CLI 配置示例](profiles/traecli/config.json)，将下面的 `biu_profile` 设为 `profiles/traecli/config.json`。已有配置会保留。
+
+```sh
+(
+  set -e
+  biu_profile=profiles/codex/config.json
+  test -f "$biu_profile"
+  mkdir -p "$HOME/.biu/bin" "$HOME/.agents/skills/biu"
+  CGO_ENABLED=1 go build -o "$HOME/.biu/bin/biu" .
+  if [ ! -e "$HOME/.biu/config.json" ] && [ ! -L "$HOME/.biu/config.json" ]; then
+    cp -n "$biu_profile" "$HOME/.biu/config.json"
+  fi
+  install -m 0644 skills/biu/SKILL.md "$HOME/.agents/skills/biu/SKILL.md"
+  "$HOME/.biu/bin/biu" --help
+)
+```
+
+终端也可用短命令 `biu`。在当前终端运行以下命令即可。要在之后打开的 zsh 终端也生效，把同一段加入 `~/.zshrc`，或放入你现用的 zsh 启动文件。已有该路径时不会重复添加。
+
+```sh
+case ":$PATH:" in
+  *":$HOME/.biu/bin:"*) ;;
+  *) export PATH="$HOME/.biu/bin:$PATH" ;;
+esac
+```
+
+## 在聊天里使用
+
+在要处理的业务项目中新开聊天，发送「biu，给导入工具加一条校验，缺少必填列时指出列名」。也可以显式选择 biu 技能，再说需求。每个聊天启用一次，后续直接对话。
+
+| 接着说 | Router 会做什么 |
+| --- | --- |
+| 再补一下，一次列出所有缺失的列。 | 另记一轮任务。同主题、范围相同且 Worker 可续接时，优先回到原实现会话。 |
+| 刚才怎么验证的？ | 用已有结果和日志回答。 |
+| 请独立复核一次。 | 开一个新的只读会话，让它按原始需求和验收标准独立取证。 |
+| 把复核发现的问题修一下。 | 带上复现步骤、预期和实际结果，优先把修复交回原实现会话。 |
+| 停一下。 | 停止当前任务及已跟踪的子进程，保留日志和已写文件。 |
+
+也可以从只读需求开始，例如「biu，看看这三个仓库哪个适合继续改」。提供仓库目录后，Router 会让只读 Worker 在一次派工中比较它们。新会话使用默认 Worker。想指定已配置的 Worker 时，可以说「这次用 `traecli-worker` 核对安装说明」。
+
+## 运行原理
+
+查新证据、实现、测试和返工由 Worker 执行。Router 可以用现有证据直接回答。用户要求、项目约定或关键疑点需要独立证据时，Router 才安排独立复核。每次派工只启动一次 Worker，失败时报告原始错误和已有日志，不自动重试。
 
 ```mermaid
 sequenceDiagram
@@ -51,18 +102,44 @@ sequenceDiagram
     end
 ```
 
-| 接着说 | Router 会做什么 |
-| --- | --- |
-| 再补一下，一次列出所有缺失的列。 | 新建本轮任务，同主题且范围相同时优先续接最新的实现会话。 |
-| 刚才怎么验证的？ | 查看已有结果和日志，直接说明实测内容。本次追问增加零次调用。 |
-| 请独立复核一次。 | 新开只读会话。后续复验可沿用该复核会话，发现缺陷可交回实现会话。 |
-| 停一下。 | 停止相应任务及已跟踪的子进程，保留日志和已写文件。 |
+## 配置 Router 和 Worker
 
-每次派工有自己的任务号和完整要求。Router 按当前聊天的主题记住实现和独立复核的任务号，用户可以一直用自然语言交流。用户要求、项目约定或关键疑点需要独立证据时，Router 才派独立复核。复核会话按原始需求、验收标准和范围独立取证。派发失败时报告原始错误和已有日志，本轮结束。工作区变化使证据失效时，补验受影响的部分。无法补证时说明具体缺口。
+**Router** 可以是任何能运行本机终端命令并遵循 Router 规则的 Agent。直接在业务项目中开聊天，无需把 biu 源码加入项目工作区。如果工具会发现 `~/.agents/skills`，可以直接选用已安装的 biu 技能。如果工具使用自己的技能目录，按它的方式安装 [biu 技能](skills/biu/SKILL.md)，或在新聊天请 Agent 运行以下命令并遵循输出。看到「本对话已选用 biu」和调用前缀后，就可以提出需求。
 
-## 查看状态和日志
+```sh
+"$HOME/.biu/bin/biu" router-rules
+```
 
-让 Router 给出任务号，或在终端把下面的示例 ID 换成实际值。
+Router 规则内嵌在 biu 二进制中。升级时从更新后的源码重跑[手动安装](#手动安装)，保留已有配置，再开新聊天加载规则。
+
+**Worker** 由配置文件决定。默认读取 `~/.biu/config.json`。设置 `BIU_HOME` 时，优先使用其中的 `config.json`，文件缺失时仍读默认配置。也可以通过 `BIU_CONFIG` 指定配置文件。让 Router 和终端使用同一个 `BIU_HOME`，就能看到同一批任务。数据目录应放在业务工作区之外。
+
+配置中 Worker 的 `name` 用于点名和设置 `default_worker`，例如 `codex-worker` 或 `traecli-worker`。使用已有配置时，以里面的名称为准。
+
+`command` 的第一项是 CLI 可执行文件。用 `command -v codex` 或 `command -v traecli` 查找命令，绝对路径可用 `test -x` 检查。Codex 示例指向 ChatGPT 桌面应用内的 CLI，其他安装方式可将第一项改为本机实际路径。模型由 CLI 配置或 `command` 中的模型参数选择。
+
+只读任务可指定多个目录取证，写任务在指定项目或 worktree 中修改和自测。Codex 示例配置了 `session: codex` 协议来续接原生会话。用桌面版内置 Codex 跑只读任务时，biu 会让 CLI 忽略用户配置。其他路径的只读 Worker 受 macOS 写保护限制。模型、权限参数、自定义 Worker 和手动派工见 [Worker 接入指南](WORKERS.md)。
+
+### 用 TRAE CLI 作 Worker
+
+[TRAE CLI 配置示例](profiles/traecli/config.json) 使用 DeepSeek V4.1 Flash 1214。先完成 TRAE CLI 登录，用 `command -v traecli` 确认能在 `PATH` 中找到它，再用 `traecli models --json` 确认可用模型包含 `deepseek-v4.1-flash-1214`。
+
+安装 biu 后，在源码目录执行下面的只读任务。`BIU_CONFIG` 只对这次派发生效。`--wait` 等待完成，成功时派发命令只输出任务号，再用 `status` 查看结果。
+
+```sh
+biu_task=$(
+  printf '%s\n' '{"goal":"读取 go.mod，报告模块名和声明的 Go 版本，并指出依据所在行"}' |
+    BIU_CONFIG="$PWD/profiles/traecli/config.json" "$HOME/.biu/bin/biu" --wait run --readonly
+) && "$HOME/.biu/bin/biu" status "$biu_task"
+```
+
+预期看到 `status` 为 `succeeded`、`worker` 为 `traecli-worker`，结果指出模块名是 `biu`，声明的 Go 版本是 `1.22`。
+
+试跑成功后，如果希望后续默认使用 TRAE CLI，在当前配置的 `workers` 中加入示例的 `traecli-worker` 条目，或按需更新同名条目，再将 `default_worker` 设为 `traecli-worker`。此示例省略了 `session`，每次派工启动新会话。
+
+## 任务、状态与日志
+
+让 Router 给出任务号，或用下面的命令查看任务。把 `task-123456` 换成实际任务号。
 
 ```sh
 "$HOME/.biu/bin/biu" status task-123456
@@ -79,58 +156,32 @@ stateDiagram-v2
     stopped --> [*]
 ```
 
-一个任务对应一次调用。`succeeded` 表示执行成功且有有效结果，Router 区分 Worker 自述、进程退出和实测证据，再判断是否满足需求。`status` 提供实际工作目录、Worker 和 `log_dir` 等信息。默认日志随任务保存在 `~/.biu/tasks`。
+`status` 提供工作目录、Worker、结果和 `log_dir`。默认任务目录为 `~/.biu/tasks`。`succeeded` 表示 Worker 正常退出并交回有效结果，Router 还会根据证据核对用户的验收标准。
 
 | 要查什么 | 日志文件 |
 | --- | --- |
-| Worker 收到的完整要求、范围和续接来源 | `worker.input.json` |
-| 实际启动命令、目录和请求续接的原生会话 ID | `worker.command.json` |
+| 本轮需求、范围和续接来源 | `worker.input.json` |
+| 启动命令、目录和请求续接的原生会话 ID | `worker.command.json` |
 | 结论、证据和未测项 | `worker.stdout.json` |
-| Worker 的诊断和退出记录 | `worker.stderr.log`、`worker.exit.json` |
-| 开启 `session: codex` 时的原始工具事件 | `worker.events.jsonl` |
+| 诊断和退出记录 | `worker.stderr.log`、`worker.exit.json` |
+| Codex 会话的工具事件和输出 | `worker.events.jsonl` |
 
-Router 可用工具事件交叉核对实际命令及输出。biu 将事件日志保存在本机任务目录。日志可能包含原始命令、输出或代码，分享前先脱敏。
+日志可能包含原始命令、输出或代码，分享前先脱敏。用 `biu stop ID` 停止任务，用 `biu delete ID` 清理已结束且进程已退出的任务记录和日志。
 
-启动失败时，结合现有日志和 `status` 的原因定位。若终端会在命令结束后回收后台进程，使用 `--wait` 等同一次调用完成。要清理已结束的任务，可在相关进程退出后运行 `biu delete ID`，业务目录里的文件会保留。
+同一个 `BIU_HOME` 内，只读任务可以并行。同一 worktree 或目录范围重叠的任务中，只要有一方是写任务，biu 就会拒绝后启动的任务，不排队。遇到冲突时，用错误中的任务号查看状态，等原任务结束或在独立 worktree 中工作。
 
-## 配置 Worker
+## 常见问题
 
-每个条目有唯一的 `name` 和 `command`，`default_worker` 指向其中一个。`command` 配置启动本机受信任的程序和参数。`session` 设为 `codex` 时，兼容的 Codex CLI 支持按原生会话 ID 续接只读和写任务。其他配置可省略 `session`，每轮启动新会话。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
-
-`BIU_HOME` 指定数据目录，默认 `~/.biu`。优先读取该目录的 `config.json`，缺失时读取 `~/.biu/config.json`。也可用 `BIU_CONFIG` 直接指定配置文件。数据目录应放在任务工作区之外。终端和 Router 需要用同一 `BIU_HOME` 才能访问同一组任务。
-
-## 手动派工与 Worker 接入
-
-在目标开发目录运行 biu，派工请求从标准输入读取。`goal` 包含本轮的完整目标、授权范围与可核验的标准。`worker` 可选，用于指定已配置的 Worker。只读请求默认读取当前目录，也可通过 `repositories` 指定目录。相对路径按当前目录解析，首项是 Worker 的工作目录。写任务使用当前目录。
-
-```sh
-biu_bin="$HOME/.biu/bin/biu"
-printf '%s\n' '{"goal":"比较两个工具如何处理缺失列，给出文件位置和依据","repositories":["tool-a","tool-b"]}' | "$biu_bin" --wait run --readonly
-printf '%s\n' '{"goal":"保留导入行为，缺少必填列时列出所有缺列。运行正常输入和缺列样例"}' | "$biu_bin" --wait run --write
-```
-
-| 命令 | 用途 |
-| --- | --- |
-| `biu [--wait] run (--readonly\|--write) [--resume ID]` | 派发一次并输出新任务号。`--wait` 在前台等待本轮结束。 |
-| `biu status ID` | 查看任务状态、结果和日志位置。 |
-| `biu stop ID` | 停止任务。 |
-| `biu delete ID` | 删除已结束任务的记录与日志。 |
-
-续接时用 `--resume ID` 指定会话中最新的可用成功任务，保持模式、目录范围、Worker 和配置一致。同一个来源只能用于续接一次。仍需提供本轮完整 `goal`。显式续接失败会返回错误，本轮结束。
-
-Worker 从标准输入读取 JSON。字段有 `task_id`、`mode`（`readonly` 或 `write`）、`goal`、`instructions`、`repositories`、`worker`，续接时另有 `resume_from`（来源任务号）。最终结果经标准输出提供，诊断写到标准错误。`summary` 为非空字符串，`evidence` 为至少含一条非空字符串的数组，`untested` 为可选字符串数组。以下内容是返回格式示例。
-
-```json
-{"summary":"缺列时报告全部列名","evidence":["运行缺列样例，退出码为 1，输出包含缺少的两列"],"untested":["大文件导入"]}
-```
-
-自定义命令可用独立参数 `{action}` 和 `{sandbox}`。`{action}` 对应 `readonly` 或 `write`，`{sandbox}` 对应 `read-only` 或 `workspace-write`。biu 通过受支持的 Codex 沙箱或 macOS 写保护执行只读任务。写入权限由 Worker CLI 按配置执行。开启 Codex 会话时，CLI 需要支持 `exec --json -o FILE` 和按原生 ID 续接，配置保留 `-s {sandbox}`，会话参数由 biu 管理。续接可对照 `worker.command.json` 的 `requested_session_id` 和 `worker.exit.json` 的 `session_id`。
+- **新聊天发了 biu，技能没有触发。** 显式选择 biu 技能，或按[配置 Router 和 Worker](#配置-router-和-worker)手动加载规则。如果加载失败，先看具体错误。
+- **Worker 启动失败或找不到模型。** 核对实际读取的配置、`command` 第一项、Worker CLI 登录状态和可用模型。已取得任务号时，用 `status` 查看错误和日志位置。
+- **任务发出后终端回收了后台进程。** 手动派工时用 `biu --wait run ...` 在前台等待本次调用，命令见 [Worker 接入指南](WORKERS.md#手动派工)。
+- **想继续上一轮或换项目。** 同主题补需求时，Router 会根据原任务记录、当前授权和 Worker 配置判断是否续接。另开聊天，或在旧聊天换项目或修改授权范围时，从新会话派工。
 
 回归命令和真实聊天用例见 [TESTING.md](TESTING.md)。
 
 ## 卸载
 
-先等正在运行的任务结束，或在原 `BIU_HOME` 中执行 `biu stop ID`，确认相关进程已退出。下面的命令移除已安装的程序和技能，保留配置和历史。
+先等任务结束，或在启动任务时使用的 `BIU_HOME` 中运行 `biu stop ID`。确认相关进程退出后，移除程序和技能，配置与任务历史可继续保存在原处。
 
 ```sh
 if [ -L "$HOME/.local/bin/biu" ] && [ "$HOME/.local/bin/biu" -ef "$HOME/.biu/bin/biu" ]; then
@@ -140,10 +191,4 @@ rm -f "$HOME/.biu/bin/biu" "$HOME/.agents/skills/biu/SKILL.md"
 rmdir "$HOME/.agents/skills/biu" 2>/dev/null || true
 ```
 
-确认无需保留默认配置和任务历史后，可删除默认数据目录。
-
-```sh
-rm -rf "$HOME/.biu"
-```
-
-如设置过 `BIU_HOME` 或 `BIU_CONFIG`，到相应位置清理 biu 的数据和配置。Codex 的原生会话由 Codex 管理。
+如果在 zsh 启动文件里加入过 PATH 配置，删去对应的那段，再打开新终端。如果还想清理配置和历史，先核对 `~/.biu` 中的内容，再删除确认要清理的文件和目录。设置过 `BIU_HOME` 或 `BIU_CONFIG` 时，按实际位置核对。Codex 原生会话由 Codex 管理。
