@@ -1,0 +1,16 @@
+/.design-runs/
+/.biu/
+/.screenshots/
+/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/
+/biu
+.DS_Store
+
+/config.json
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx

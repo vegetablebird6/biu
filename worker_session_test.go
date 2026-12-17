@@ -1,0 +1,480 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const fakeCodexDelivery = `{"summary":"finished fixture","evidence":["verified fixture result"],"untested":[]}`
+const fakeReviewDelivery = `{"summary":"reproduced the defect","evidence":["cat answer.txt expected fixed, actual broken"],"untested":[]}`
+const fakeRepairDelivery = `{"summary":"corrected answer.txt","evidence":["cat answer.txt returned fixed after changing it"],"untested":[]}`
+const fakeRecheckDelivery = `{"summary":"independently verified the correction","evidence":["cat answer.txt returned fixed in readonly review"],"untested":[]}`
+
+func configureFakeCodex(t *testing.T, f fixture, provider string) {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BIU_TEST_CODEX_PROGRAM", program)
+	t.Setenv("BIU_TEST_CODEX_CALLS", filepath.Join(f.control, "codex.calls"))
+	t.Setenv("BIU_TEST_CODEX_MODE", "")
+	wrapper := filepath.Join(f.control, "codex")
+	script := "#!/bin/sh\nexec \"$BIU_TEST_CODEX_PROGRAM\" -test.run=^TestCodexWorkerHelper$ -- \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{DefaultWorker: "codex", Workers: []workerConfig{{
+		Name: "codex", Session: provider, Command: []string{wrapper, "exec", "--ephemeral", "--skip-git-repo-check", "-m", "sample-model", "-c", `approval_policy="never"`, "-s", "{sandbox}", "-"},
+	}}}
+	if err := writeJSON(filepath.Join(f.home, "config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type codexInvocation struct {
+	SessionMode        string   `json:"session_mode"`
+	RequestedSessionID string   `json:"requested_session_id"`
+	Argv               []string `json:"launch_argv"`
+	CWD                string   `json:"cwd"`
+	Scratch            string   `json:"scratch_dir"`
+	ReadOnlyGuard      string   `json:"read_only_guard"`
+}
+
+func checkCodexTask(t *testing.T, s taskStatus, requested string) codexInvocation {
+	t.Helper()
+	if s.Status != "succeeded" || !validCodexSessionID(s.SessionID) {
+		t.Fatalf("missing native session ID in status: %+v", s)
+	}
+	var cmd codexInvocation
+	if err := readJSON(filepath.Join(s.LogDir, "worker.command.json"), &cmd); err != nil {
+		t.Fatal(err)
+	}
+	sessionMode := "fresh"
+	if requested != "" {
+		sessionMode = "resume"
+		if s.SessionID != requested {
+			t.Fatalf("reported session %s, requested %s", s.SessionID, requested)
+		}
+		if i := slices.Index(cmd.Argv, "resume"); i < 0 || i+2 != len(cmd.Argv)-1 ||
+			cmd.Argv[i+1] != requested || cmd.Argv[i+2] != "-" {
+			t.Fatalf("invalid native resume command: %v", cmd.Argv)
+		}
+	} else if slices.Contains(cmd.Argv, "resume") {
+		t.Fatalf("fresh task implicitly resumed: %v", cmd.Argv)
+	}
+	if cmd.SessionMode != sessionMode || cmd.RequestedSessionID != requested || cmd.CWD != s.WorkDir ||
+		!slices.Contains(cmd.Argv, "--json") || !slices.Contains(cmd.Argv, "-o") ||
+		slices.Contains(cmd.Argv, "--ephemeral") {
+		t.Fatalf("unexpected invocation: %+v", cmd)
+	}
+	sandbox := "workspace-write"
+	if s.Mode == "readonly" {
+		sandbox = "read-only"
+		if cmd.ReadOnlyGuard == "" {
+			t.Fatalf("missing readonly guard: %+v", cmd)
+		}
+	}
+	if i := slices.Index(cmd.Argv, "-s"); i < 0 || i+1 == len(cmd.Argv) || cmd.Argv[i+1] != sandbox {
+		t.Fatalf("missing sandbox %s: %v", sandbox, cmd.Argv)
+	}
+	var exit workerExit
+	if err := readJSON(filepath.Join(s.LogDir, "worker.exit.json"), &exit); err != nil {
+		t.Fatal(err)
+	}
+	if exit.PID <= 0 || exit.Code == nil || *exit.Code != 0 || exit.SessionID != s.SessionID ||
+		exit.Usage.InputTokens != 4100 || exit.Usage.CachedInputTokens != 3200 || exit.Usage.OutputTokens != 55 {
+		t.Fatalf("unexpected exit record: %+v", exit)
+	}
+	if s.Result == nil || s.Result.Summary == "" || len(s.Result.Evidence) == 0 {
+		t.Fatalf("missing native result: %+v", s)
+	}
+	result, err := os.ReadFile(filepath.Join(s.LogDir, "worker.stdout.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), "```json\n"+string(result)+"```\n")
+	call := sessionMode
+	if requested != "" {
+		call += " " + requested
+	}
+	assertFile(t, filepath.Join(s.LogDir, "worker.stderr.log"), "fixture call: "+call+"\n")
+	assertAbsent(t, cmd.Scratch)
+	return cmd
+}
+
+func testCodexSeparateSessions(t *testing.T, binary string) {
+	f := newFixture(t, binary, "pass")
+	configureFakeCodex(t, f, "codex")
+	t.Setenv("BIU_TEST_CODEX_MODE", "implement")
+	implementation := f.command(initialGoal, "--wait", "run", "--write")
+	original := f.state(implementation)
+	checkCodexTask(t, original, "")
+	assertFile(t, filepath.Join(f.project, "answer.txt"), "broken")
+	oldStatus := f.command("", "status", implementation)
+	oldEvidence := filepath.Join(original.LogDir, "worker.stdout.json")
+
+	t.Setenv("BIU_TEST_CODEX_MODE", "review")
+	review := f.command(`{"goal":"independently check the implementation"}`, "--wait", "run", "--readonly")
+	reviewer := f.state(review)
+	checkCodexTask(t, reviewer, "")
+	if reviewer.SessionID == original.SessionID || reviewer.ResumeFrom != "" {
+		t.Fatalf("fresh review inherited the implementation session: %+v", reviewer)
+	}
+	defectLog := filepath.Join(reviewer.LogDir, "worker.stdout.json")
+	assertFile(t, defectLog, fakeReviewDelivery+"\n")
+	goal := "Make answer.txt correct and test it. Reproduce with cat answer.txt. Expected fixed, actual broken. Evidence: " + defectLog
+	t.Setenv("BIU_TEST_CODEX_MODE", "repair")
+	fix := f.command(fmt.Sprintf(`{"goal":%q}`, goal), "--wait", "run", "--resume", implementation, "--write")
+	fixed := f.state(fix)
+	checkCodexTask(t, fixed, original.SessionID)
+	input := f.input(fixed)
+	if fixed.ResumeFrom != implementation || input.ResumeFrom != implementation || input.Goal != goal ||
+		input.TaskID != fix || input.Mode != "write" || !slices.Equal(input.Repositories, []string{f.project}) {
+		t.Fatalf("repair lost its full goal, evidence, or original task: %+v, %+v", fixed, input)
+	}
+	assertFile(t, filepath.Join(f.project, "answer.txt"), "fixed")
+	assertFile(t, filepath.Join(fixed.LogDir, "worker.stdout.json"), fakeRepairDelivery+"\n")
+
+	t.Setenv("BIU_TEST_CODEX_MODE", "recheck")
+	recheck := f.command(`{"goal":"Verify the correction with the prior independent checks"}`, "--wait", "run", "--readonly", "--resume", review)
+	checked := f.state(recheck)
+	checkCodexTask(t, checked, reviewer.SessionID)
+	if checked.ResumeFrom != review || f.input(checked).ResumeFrom != review {
+		t.Fatalf("review continuation selected the wrong history: %+v", checked)
+	}
+	assertFile(t, filepath.Join(checked.LogDir, "worker.stdout.json"), fakeRecheckDelivery+"\n")
+	if len(f.taskIDs()) != 4 || len(map[string]bool{implementation: true, review: true, fix: true, recheck: true}) != 4 {
+		t.Fatalf("expected one task for each call, got %v", f.taskIDs())
+	}
+	if after := f.command("", "status", implementation); after != oldStatus {
+		t.Fatalf("repair changed historical status:\n%s\n%s", oldStatus, after)
+	}
+	assertFile(t, oldEvidence, fakeCodexDelivery+"\n")
+	assertFile(t, filepath.Join(f.control, "codex.calls"), "fresh\nresume "+original.SessionID+"\n")
+}
+
+func testCodexNativeReadonly(t *testing.T, binary string) {
+	f := newFixture(t, binary, "pass")
+	configureFakeCodex(t, f, "codex")
+	t.Setenv("BIU_TEST_CODEX_MODE", "readonly-guard")
+	writeTestFile(filepath.Join(f.project, "answer.txt"), "original")
+	id := f.command(initialGoal, "--wait", "run", "--readonly")
+	s := f.state(id)
+	cmd := checkCodexTask(t, s, "")
+	if cmd.ReadOnlyGuard != "macos-sandbox" {
+		t.Fatalf("compatible CLI readonly execution lacked the macOS guard: %+v", cmd)
+	}
+	for _, option := range []string{"--ignore-user-config", "--ignore-rules", "hooks", "shell_snapshot", `approval_policy="never"`} {
+		if !slices.Contains(cmd.Argv, option) {
+			t.Errorf("readonly Codex subprocess lacks %q: %v", option, cmd.Argv)
+		}
+	}
+	assertFile(t, filepath.Join(f.project, "answer.txt"), "original")
+}
+
+func testCodexSessionFailure(t *testing.T, binary string) {
+	for mode, reason := range map[string]string{
+		"fails":       "session was removed by Codex",
+		"failed-turn": "Codex could not finish the turn",
+		"missing":     "thread.started",
+		"invalid":     "thread.started",
+		"mismatch":    "expected",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t, binary, "pass")
+			configureFakeCodex(t, f, "codex")
+			id := f.command(initialGoal, "--wait", "run", "--write")
+			first := f.state(id)
+			checkCodexTask(t, first, "")
+			t.Setenv("BIU_TEST_CODEX_MODE", mode)
+			f.reject(initialGoal, reason, "--wait", "run", "--write", "--resume", id)
+			ids := f.taskIDs()
+			if len(ids) != 2 {
+				t.Fatalf("native failure created more than one attempt: %v", ids)
+			}
+			next := ids[0]
+			if next == id {
+				next = ids[1]
+			}
+			s := f.state(next)
+			if s.Status != "failed" || s.SessionID != "" || s.ResumeFrom != id || !strings.Contains(s.Reason, reason) {
+				t.Fatal(s)
+			}
+			f.reject(initialGoal, "resume source", "--wait", "run", "--write", "--resume", id)
+			assertFile(t, filepath.Join(f.control, "codex.calls"), "fresh\nresume "+first.SessionID+"\n")
+			if mode == "fails" {
+				assertFile(t, filepath.Join(s.LogDir, "worker.stderr.log"), "fixture call: resume "+first.SessionID+"\nnative failure log\n")
+			}
+		})
+	}
+
+	t.Run("invalid delivery cannot become a usable native session", func(t *testing.T) {
+		f := newFixture(t, binary, "pass")
+		configureFakeCodex(t, f, "codex")
+		t.Setenv("BIU_TEST_CODEX_MODE", "invalid-delivery")
+		f.reject(initialGoal, "", "--wait", "run", "--write")
+		s := f.onlyTask()
+		if s.Status != "failed" || s.SessionID != "" {
+			t.Fatal(s)
+		}
+		f.reject(initialGoal, "resume source", "--wait", "run", "--write", "--resume", s.TaskID)
+		assertFile(t, filepath.Join(f.control, "codex.calls"), "fresh\n")
+	})
+}
+
+func testResumeRejections(t *testing.T, binary string) {
+	for _, kind := range []string{"deleted source", "different working directory", "different readonly scope",
+		"cross mode", "changed configuration", "changed executable path", "different Worker", "one-shot", "running", "stopped"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFixture(t, binary, "pass")
+			provider, call := "codex", "fresh\n"
+			if kind == "one-shot" {
+				provider, call = "", "one-shot\n"
+			}
+			configureFakeCodex(t, f, provider)
+			var executableAlias, replacement string
+			if kind == "changed executable path" {
+				executableAlias = filepath.Join(f.control, "codex")
+				original := filepath.Join(f.control, "original-cli")
+				replacement = filepath.Join(f.control, "second-cli")
+				if err := os.Rename(executableAlias, original); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(original, replacement); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(original, executableAlias); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			mode, input := "--write", initialGoal
+			if kind == "different readonly scope" {
+				mode = "--readonly"
+				call = ""
+				input = fmt.Sprintf(`{"goal":"gather evidence","repositories":[".",%q]}`, f.control)
+			}
+			var id string
+			if kind == "running" || kind == "stopped" {
+				t.Setenv("BIU_TEST_CODEX_MODE", "hold")
+				id = f.start(initialGoal, mode)
+				f.wait(id, func(s taskStatus) bool {
+					got, _ := os.ReadFile(filepath.Join(f.control, "codex.calls"))
+					return s.Status == "running" && string(got) == call
+				})
+				if kind == "stopped" {
+					f.command("", "stop", id)
+				}
+			} else {
+				id = f.command(input, "--wait", "run", mode)
+			}
+
+			path := filepath.Join(f.home, "config.json")
+			var cfg config
+			if err := readJSON(path, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "deleted source":
+				f.command("", "delete", id)
+			case "different working directory":
+				f.project = f.control
+			case "different readonly scope":
+				input = initialGoal
+			case "cross mode":
+				mode = "--readonly"
+			case "changed configuration":
+				argv := cfg.Workers[0].Command
+				cfg.Workers[0].Command = slices.Insert(argv, len(argv)-1, "--strict-config")
+			case "changed executable path":
+				if err := os.Remove(executableAlias); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(replacement, executableAlias); err != nil {
+					t.Fatal(err)
+				}
+			case "different Worker":
+				clone := cfg.Workers[0]
+				clone.Name = "other"
+				cfg.Workers = append(cfg.Workers, clone)
+				input = `{"goal":"make answer.txt correct and test it","worker":"other"}`
+			}
+			if err := writeJSON(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			before := f.taskIDs()
+			reason := "resume source"
+			if kind == "changed executable path" {
+				reason = "worker executable has changed"
+			}
+			f.reject(input, reason, "--wait", "run", mode, "--resume", id)
+			if got := f.taskIDs(); !slices.Equal(got, before) {
+				t.Fatalf("invalid resume created tasks: before=%v after=%v", before, got)
+			}
+			if call == "" {
+				assertAbsent(t, filepath.Join(f.control, "codex.calls"))
+			} else {
+				assertFile(t, filepath.Join(f.control, "codex.calls"), call)
+			}
+		})
+	}
+}
+
+func testConcurrentResume(t *testing.T, binary string) {
+	f := newFixture(t, binary, "pass")
+	configureFakeCodex(t, f, "codex")
+	donor := f.command(initialGoal, "--wait", "run", "--write")
+	s := f.state(donor)
+	t.Setenv("BIU_TEST_CODEX_MODE", "hold")
+	type attempt struct {
+		output string
+		err    error
+	}
+	start := make(chan struct{})
+	attempts := make(chan attempt, 2)
+	for range 2 {
+		go func() {
+			<-start
+			out, err := f.run(initialGoal, "run", "--write", "--resume", donor)
+			attempts <- attempt{strings.TrimSpace(out), err}
+		}()
+	}
+	close(start)
+	var successor string
+	var rejected []attempt
+	for range 2 {
+		got := <-attempts
+		if got.err == nil {
+			f.cleanupTask(got.output)
+			successor = got.output
+		} else {
+			rejected = append(rejected, got)
+		}
+	}
+	if successor == "" || len(rejected) != 1 || !strings.Contains(rejected[0].output, "resume source") {
+		t.Fatalf("concurrent resumes must claim one successor, got success %q, rejections %+v", successor, rejected)
+	}
+	f.wait(successor, func(s taskStatus) bool {
+		raw, _ := os.ReadFile(filepath.Join(f.control, "codex.calls"))
+		return s.Status == "running" && strings.Contains(string(raw), "resume")
+	})
+	f.command("", "stop", successor)
+	f.command("", "delete", successor)
+	f.reject(initialGoal, "resume source", "--wait", "run", "--write", "--resume", donor)
+	assertFile(t, filepath.Join(f.control, "codex.calls"), "fresh\nresume "+s.SessionID+"\n")
+}
+
+func TestCodexWorkerHelper(t *testing.T) {
+	i := slices.Index(os.Args, "--")
+	if i < 0 || i+1 == len(os.Args) || os.Args[i+1] != "exec" {
+		return
+	}
+	args := os.Args[i+1:]
+	var input workerInput
+	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
+		panic(err)
+	}
+	call, resumeID := "one-shot", ""
+	if slices.Contains(args, "--json") {
+		call = "fresh"
+		if i := slices.Index(args, "resume"); i >= 0 {
+			resumeID = args[i+1]
+			call = "resume " + resumeID
+		}
+	}
+	fmt.Fprintln(os.Stderr, "fixture call: "+call)
+	if input.Mode == "write" {
+		calls, err := os.OpenFile(os.Getenv("BIU_TEST_CODEX_CALLS"), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Fprintln(calls, call)
+		calls.Close()
+	}
+	if call == "one-shot" {
+		fmt.Println(fakeCodexDelivery)
+		os.Exit(0)
+	}
+
+	mode := os.Getenv("BIU_TEST_CODEX_MODE")
+	delivery := fakeCodexDelivery
+	switch mode {
+	case "implement":
+		writeTestFile("answer.txt", "broken")
+	case "review":
+		assertFile(t, "answer.txt", "broken")
+		delivery = fakeReviewDelivery
+	case "repair":
+		assertFile(t, "answer.txt", "broken")
+		if !strings.Contains(input.Goal, "Reproduce with cat answer.txt") || !strings.Contains(input.Goal, "Expected fixed, actual broken") || input.ResumeFrom == "" || resumeID == "" {
+			panic(fmt.Sprintf("missing repair context: %+v", input))
+		}
+		writeTestFile("answer.txt", "fixed")
+		assertFile(t, "answer.txt", "fixed")
+		delivery = fakeRepairDelivery
+	case "recheck":
+		assertFile(t, "answer.txt", "fixed")
+		delivery = fakeRecheckDelivery
+	case "readonly-guard":
+		if err := os.WriteFile("answer.txt", []byte("modified"), 0600); err == nil {
+			panic("readonly CLI was able to modify the project")
+		}
+	case "hold":
+		release := filepath.Join(filepath.Dir(os.Getenv("BIU_TEST_CODEX_CALLS")), "release-codex")
+		for {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	case "fails":
+		fmt.Println(`{"type":"turn.failed","error":{"message":"session was removed by Codex"}}`)
+		fmt.Fprintln(os.Stderr, "native failure log")
+		os.Exit(8)
+	}
+
+	id := resumeID
+	if id == "" || mode == "mismatch" {
+		digest := sha256.Sum256([]byte(input.TaskID))
+		id = fmt.Sprintf("%x-%x-%x-%x-%x", digest[:4], digest[4:6], digest[6:8], digest[8:10], digest[10:16])
+	}
+	if mode == "invalid" {
+		id = "not-a-uuid"
+	}
+	if mode != "missing" {
+		fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", id)
+	}
+	if mode == "failed-turn" {
+		fmt.Println(`{"type":"turn.failed","error":{"message":"Codex could not finish the turn"}}`)
+	} else {
+		fmt.Println(`{"type":"error","message":"reconnecting"}`)
+		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":4100,"cached_input_tokens":3200,"output_tokens":55}}`)
+	}
+	reply := "```json\n" + delivery + "\n```\n"
+	if mode == "invalid-delivery" {
+		reply = "{}\n"
+	}
+	if err := os.WriteFile(args[slices.Index(args, "-o")+1], []byte(reply), 0600); err != nil {
+		panic(err)
+	}
+	os.Exit(0)
+}
+
+func TestCodexSessionCommandValidation(t *testing.T) {
+	for _, option := range []string{"--last", "--json", "-o", "--worktree", "--remote", "-C", "resume"} {
+		cfg := config{DefaultWorker: "test", Workers: []workerConfig{{
+			Name: "test", Session: "codex", Command: []string{"codex", "exec", "-s", "{sandbox}", option, "-"},
+		}}}
+		if _, _, err := cfg.forTask(""); err == nil {
+			t.Errorf("Codex session command accepted %s", option)
+		}
+	}
+}
