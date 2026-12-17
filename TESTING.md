@@ -7,7 +7,7 @@ go test -count=1 ./...
 go vet ./...
 ```
 
-`go test -count=1 -run '^TestPortableCLI$' -v .` 可单独在 Windows PowerShell、Linux 或 macOS 运行跨平台用例。该用例在临时目录构建并调用真实 biu 可执行文件，用 Go 程序模拟 Worker，检查规则前缀、UTF-8 请求、任务状态、写入、日志、续接策略、进程树停止、超时和删除。Windows 用例实际执行 PowerShell 前缀。原有 POSIX 回归在 macOS 和 Linux 运行，依赖 macOS 系统沙箱的模拟只读用例在 macOS 运行。真实 Worker CLI 的启动、权限和续接，以及 Router 的自然语言判断，用下文的手动场景核对。
+`go test -count=1 -run '^TestPortableCLI$' -v ./integration` 可单独在 Windows PowerShell、Linux 或 macOS 运行跨平台用例。该用例在临时目录构建并调用真实 biu 可执行文件，用 Go 程序模拟 Worker，检查规则前缀、UTF-8 请求、任务状态、写入、日志、续接策略、进程树停止、超时和删除。Windows 用例实际执行 PowerShell 前缀。原有 POSIX 回归在 macOS 和 Linux 运行，依赖 macOS 系统沙箱的模拟只读用例在 macOS 运行。真实 Worker CLI 的启动、权限和续接，以及 Router 的自然语言判断，用下文的手动场景核对。
 
 ## 自动回归检查点
 

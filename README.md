@@ -8,7 +8,7 @@ biu 把聊天里的任务交给本机 Agent CLI。当前对话里的 Agent 是 *
 
 构建目标为 Linux amd64/arm64、macOS arm64 和 Windows amd64。CI 为这四个目标配置了原生 runner，用模拟 Worker 回归 biu，并做静态检查和打包。各目标的实际运行状态见 [GitHub Actions](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml)。真实 Codex 和 TRAE CLI 联调在 macOS arm64 上验证，其他环境可按[真实 CLI 验收步骤](TESTING.md#真实聊天检查点)检查。
 
-安装前先选好并登录本机的 Worker CLI。已有对应平台的 [CI 构建包](TESTING.md#打包)时，解压后按下文安装即可。源码构建需要 Go，macOS 还需要 C 工具链。
+安装前先选好并登录本机的 Worker CLI。从[最新版本](https://github.com/vegetablebird6/biu/releases/latest)下载对应平台的安装包，解压后按[手动安装](#手动安装)操作。也可以使用 [CI 构建包](TESTING.md#打包)或从源码构建。源码构建需要 Go，macOS 还需要 C 工具链。
 
 ### 让 Agent 安装
 
