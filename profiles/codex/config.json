@@ -1,8 +1,8 @@
 {
-  "default_worker": "codex",
+  "default_worker": "codex-worker",
   "workers": [
     {
-      "name": "codex",
+      "name": "codex-worker",
       "session": "codex",
       "command": [
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
