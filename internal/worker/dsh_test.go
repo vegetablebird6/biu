@@ -80,7 +80,10 @@ func TestDSHReadOnlyRequiresMacOS(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("macOS supports DSH read-only tasks")
 	}
-	root := t.TempDir()
+	root, err := fsutil.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(root, "project")
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
@@ -88,7 +91,7 @@ func TestDSHReadOnlyRequiresMacOS(t *testing.T) {
 	argv := []string{"dsh", "headless", "--permission-mode", "read-only", "--approval-policy", "never", "-"}
 	definition := Definition{Command: slices.Clone(argv), SupportsResume: true}
 	definition.Command[3] = "{sandbox}"
-	_, err := definition.ProtectReadOnly(argv, []string{repo}, filepath.Join(root, "scratch"), &Turn{DSH: true})
+	_, err = definition.ProtectReadOnly(argv, []string{repo}, filepath.Join(root, "scratch"), &Turn{DSH: true})
 	if err == nil || !strings.Contains(err.Error(), "require macOS") {
 		t.Fatalf("expected rejection of portable DSH read-only execution, got %v", err)
 	}

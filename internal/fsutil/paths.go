@@ -18,6 +18,8 @@ func Canonical(path string) (string, error) {
 		}
 		// APFS can resolve differently cased spellings to the same directory.
 		cmd := exec.Command("/bin/pwd", "-P")
+		// Keep inherited loader settings from affecting this path check.
+		cmd.Env = []string{}
 		cmd.Dir = resolved
 		out, err := cmd.Output()
 		return strings.TrimSuffix(string(out), "\n"), err
