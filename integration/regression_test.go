@@ -323,35 +323,67 @@ func testFencedWorkerOutput(t *testing.T, binary string) {
 	}
 }
 
-func testReadonlyWriteConflict(t *testing.T, binary string) {
-	f := newFixture(t, binary, "hold")
-	other := f
-	other.project = filepath.Join(f.control, "other")
-	if err := os.Mkdir(other.project, 0700); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(filepath.Join(f.project, "answer.txt"), "untouched")
-	writeTestFile(filepath.Join(other.project, "answer.txt"), "untouched")
-	input := fmt.Sprintf(`{"goal":"inspect both projects","repositories":[%q,%q]}`, f.project, other.project)
-	first := f.start(input, "--readonly")
-	second := f.start(input, "--readonly")
-	if first == second {
-		t.Fatal("two independent reads shared a task ID")
-	}
-	f.reject(initialGoal, "overlaps", "run", "--write")
-	other.reject(initialGoal, "overlaps", "run", "--write")
-	assertFile(t, filepath.Join(f.project, "answer.txt"), "untouched")
-	assertFile(t, filepath.Join(other.project, "answer.txt"), "untouched")
-	f.command("", "stop", first)
-	other.reject(initialGoal, second, "run", "--write")
-	f.command("", "stop", second)
-	writer := other.start(initialGoal, "--write")
-	f.reject(input, writer, "run", "--readonly")
-	f.command("", "stop", writer)
-	writeTestFile(filepath.Join(f.control, "release"), "")
-	f.command(input, "--wait", "run", "--readonly")
-	other.command(initialGoal, "--wait", "run", "--write")
-	assertFile(t, filepath.Join(other.project, "answer.txt"), "fixed")
+func testReadonlyWriteConcurrency(t *testing.T, binary string) {
+	const inspect = `{"goal":"inspect the project"}`
+	t.Run("readers first", func(t *testing.T) {
+		f := newFixture(t, binary, "hold")
+		other := f
+		other.project = filepath.Join(f.control, "other")
+		if err := os.Mkdir(other.project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		input := fmt.Sprintf(`{"goal":"inspect both projects","repositories":[%q,%q]}`, f.project, other.project)
+		first := f.start(inspect, "--readonly")
+		second := f.start(input, "--readonly")
+		if first == second {
+			t.Fatal("two independent reads shared a task ID")
+		}
+		writer := f.start(initialGoal, "--write")
+		otherWriter := other.start(initialGoal, "--write")
+		ids := []string{first, second, writer, otherWriter}
+		for _, id := range ids {
+			f.waitFor(id, "running")
+		}
+		writeTestFile(filepath.Join(f.control, "release"), "")
+		for _, id := range ids {
+			f.waitFor(id, "succeeded")
+		}
+		assertFile(t, filepath.Join(f.project, "answer.txt"), "fixed")
+		assertFile(t, filepath.Join(other.project, "answer.txt"), "fixed")
+	})
+	t.Run("writer first", func(t *testing.T) {
+		f := newFixture(t, binary, "hold")
+		writer := f.start(initialGoal, "--write")
+		f.reject(initialGoal, writer, "run", "--write")
+		reader := f.start(inspect, "--readonly")
+		f.waitFor(writer, "running")
+		f.waitFor(reader, "running")
+		writeTestFile(filepath.Join(f.control, "release"), "")
+		f.waitFor(writer, "succeeded")
+		f.waitFor(reader, "succeeded")
+	})
+	t.Run("reopen writer with active reader", func(t *testing.T) {
+		f := newFixture(t, binary, "hold")
+		release := filepath.Join(f.control, "release")
+		writeTestFile(release, "")
+		writer := f.command(initialGoal, "--wait", "run", "--write")
+		if err := os.Remove(release); err != nil {
+			t.Fatal(err)
+		}
+		reader := f.start(inspect, "--readonly")
+		reopened := f.command(defectFeedback, "reopen", writer, "1")
+		f.cleanupTask(reopened)
+		if reopened != writer {
+			t.Fatalf("reopened task %s, want %s", reopened, writer)
+		}
+		if s := f.waitFor(writer, "running"); s.Round != 2 {
+			t.Fatalf("reopened task is in round %d, want 2", s.Round)
+		}
+		f.waitFor(reader, "running")
+		writeTestFile(release, "")
+		f.waitFor(writer, "succeeded")
+		f.waitFor(reader, "succeeded")
+	})
 }
 
 func testArchivedEvidence(t *testing.T, binary string) {

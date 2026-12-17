@@ -136,7 +136,7 @@ func (t task) withState(fn func(*state) (bool, error)) error {
 }
 
 // Starts are serialized through worker acknowledgement. Completed jobs need
-// no active marker. A role whose exit could not be confirmed still reserves its scope.
+// no active marker. A writer whose exit could not be confirmed still reserves its scope.
 func checkActiveScopes(home string, requested state) error {
 	entries, err := os.ReadDir(filepath.Join(home, "tasks"))
 	if err != nil {
@@ -172,7 +172,7 @@ func checkActiveScopes(home string, requested state) error {
 				return err
 			}
 		}
-		if s.Mode == worker.ModeReadonly && requested.Mode == worker.ModeReadonly {
+		if s.Mode == worker.ModeReadonly || requested.Mode == worker.ModeReadonly {
 			continue
 		}
 		for _, active := range s.Repositories {

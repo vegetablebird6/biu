@@ -53,9 +53,9 @@ func TestRun(t *testing.T) {
 		requireMacSandbox(t)
 		testReadonlyFailure(t, binary)
 	})
-	t.Run("readonly prevents overlapping writes", func(t *testing.T) {
+	t.Run("readonly shares active scopes with writers", func(t *testing.T) {
 		requireMacSandbox(t)
-		testReadonlyWriteConflict(t, binary)
+		testReadonlyWriteConcurrency(t, binary)
 	})
 	t.Run("fenced delivery preserves raw output", func(t *testing.T) { testFencedWorkerOutput(t, binary) })
 	t.Run("native sessions remain separate for implementation and review", func(t *testing.T) {
