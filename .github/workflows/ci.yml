@@ -33,10 +33,10 @@ jobs:
       CGO_ENABLED: ${{ matrix.cgo }}
       BIU_PACKAGE: biu-${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
           cache: false
@@ -65,7 +65,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path package/* -DestinationPath "${env:BIU_PACKAGE}.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.BIU_PACKAGE }}
           path: ${{ env.BIU_PACKAGE }}.*
