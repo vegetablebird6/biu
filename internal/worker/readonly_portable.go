@@ -2,7 +2,6 @@ package worker
 
 import (
 	"debug/elf"
-	"debug/macho"
 	"debug/pe"
 	"errors"
 	"fmt"
@@ -10,8 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"biu/internal/fsutil"
 )
 
 const (
@@ -45,29 +42,11 @@ func nativeCLIName(program string) string {
 
 func protectNativeReadOnly(cli, program string, argv, repositories []string, scratch string, session *Turn) (ReadOnlyCommand, error) {
 	var plan ReadOnlyCommand
-	roots := append([]string(nil), repositories...)
-	for _, repo := range repositories {
-		root, err := fsutil.WorktreeRoot(repo)
-		if err != nil {
-			return plan, err
-		}
-		if repo != root {
-			roots = append(roots, root)
-		}
-	}
-	if _, err := outsideReadOnlyScope("worker executable", program, roots); err != nil {
-		return plan, err
-	}
-	if _, err := outsideReadOnlyScope("temporary directory", scratch, roots); err != nil {
-		return plan, err
-	}
-	installDir, err := fsutil.WorktreeRoot(filepath.Dir(program))
+	roots, err := nativeReadOnlyRoots(repositories, scratch)
 	if err != nil {
 		return plan, err
 	}
-	if _, err := os.Stat(filepath.Join(installDir, ".git")); err == nil {
-		return plan, fmt.Errorf("read-only worker executable is inside Git worktree %s", installDir)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := checkReadOnlyExecutable(program, roots); err != nil {
 		return plan, err
 	}
 
@@ -75,8 +54,10 @@ func protectNativeReadOnly(cli, program string, argv, repositories []string, scr
 	if !ok {
 		return ReadOnlyCommand{}, fmt.Errorf("unsupported %s command for read-only tasks", cli)
 	}
-	if err := verifyNativeCLI(program); err != nil {
-		return ReadOnlyCommand{}, fmt.Errorf("read-only tasks require the native CLI executable at %s: %w", program, err)
+	if runtime.GOOS != "darwin" {
+		if err := verifyNativeCLI(program); err != nil {
+			return ReadOnlyCommand{}, fmt.Errorf("read-only tasks require the native CLI executable at %s: %w", program, err)
+		}
 	}
 
 	args[0] = program
@@ -117,6 +98,8 @@ func protectNativeReadOnly(cli, program string, argv, repositories []string, scr
 		// These backends enforce native Windows isolation without provisioning administrator access.
 		plan.Argv = append(plan.Argv, "-c", windowsReadOnlySandbox(argv, plan.Trae))
 		plan.Env = append(plan.Env, "TEMP="+scratch, "TMP="+scratch)
+	} else if runtime.GOOS == "darwin" {
+		plan.protectMacOSEnvironment(roots)
 	}
 	plan.Argv = append(plan.Argv, "-")
 	if session != nil {
@@ -154,31 +137,6 @@ func verifyNativeCLI(program string) error {
 		return errors.New("worker must be an absolute regular executable file")
 	}
 	switch runtime.GOOS {
-	case "darwin":
-		if info.Mode().Perm()&0111 == 0 {
-			return errors.New("worker is not executable")
-		}
-		fat, err := macho.OpenFat(program)
-		if err == nil {
-			defer fat.Close()
-			for _, arch := range fat.Arches {
-				if arch.Type != macho.TypeExec {
-					return errors.New("worker is not an executable Mach-O program")
-				}
-			}
-			return nil
-		}
-		if !errors.Is(err, macho.ErrNotFat) {
-			return err
-		}
-		file, err := macho.Open(program)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		if file.Type != macho.TypeExec {
-			return errors.New("worker is not an executable Mach-O program")
-		}
 	case "linux":
 		file, err := elf.Open(program)
 		if err != nil {

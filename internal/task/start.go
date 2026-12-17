@@ -78,6 +78,9 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 		if err := checkResumeCommand(previous, prior.round(), selected, argv[0]); err != nil {
 			return "", err
 		}
+		if !selected.ValidSessionID(prior.SessionID) {
+			return "", fmt.Errorf("resume source %s session does not match the selected Worker protocol", prior.TaskID)
+		}
 	}
 	if err := checkActiveScopes(home, s); err != nil {
 		return "", err

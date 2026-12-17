@@ -25,6 +25,25 @@ const fakeRecheckDelivery = `{"summary":"independently verified the correction",
 
 func configureFakeCodex(t *testing.T, f fixture, ephemeral bool) {
 	t.Helper()
+	configureCompatibleCLI(t, f, "codex", ephemeral)
+}
+
+func configureCompatibleCLI(t *testing.T, f fixture, executable string, ephemeral bool) {
+	t.Helper()
+	wrapper := filepath.Join(f.control, executable)
+	writeCodexFixture(t, f, wrapper)
+	command := []string{wrapper, "exec", "--skip-git-repo-check", "-m", "sample-model", "-c", `approval_policy="never"`, "-s", "{sandbox}", "-"}
+	if ephemeral {
+		command = slices.Insert(command, 2, "--ephemeral")
+	}
+	cfg := worker.Config{DefaultWorker: "codex", Workers: []worker.Definition{{Name: "codex", Command: command, SupportsResume: !ephemeral}}}
+	if err := fsutil.WriteJSON(filepath.Join(f.home, "config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeCodexFixture(t *testing.T, f fixture, wrapper string) {
+	t.Helper()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -32,17 +51,8 @@ func configureFakeCodex(t *testing.T, f fixture, ephemeral bool) {
 	t.Setenv("BIU_TEST_CODEX_PROGRAM", program)
 	t.Setenv("BIU_TEST_CODEX_CALLS", filepath.Join(f.control, "codex.calls"))
 	t.Setenv("BIU_TEST_CODEX_MODE", "")
-	wrapper := filepath.Join(f.control, "codex")
 	script := "#!/bin/sh\nexec \"$BIU_TEST_CODEX_PROGRAM\" -test.run=^TestCodexWorkerHelper$ -- \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	command := []string{wrapper, "exec", "--skip-git-repo-check", "-m", "sample-model", "-c", `approval_policy="never"`, "-s", "{sandbox}", "-"}
-	if ephemeral {
-		command = slices.Insert(command, 2, "--ephemeral")
-	}
-	cfg := worker.Config{DefaultWorker: "codex", Workers: []worker.Definition{{Name: "codex", Command: command, SupportsResume: !ephemeral}}}
-	if err := fsutil.WriteJSON(filepath.Join(f.home, "config.json"), cfg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -216,9 +226,9 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	assertFile(t, filepath.Join(f.control, "codex.calls"), "fresh\nresume "+original.SessionID+"\n")
 }
 
-func testCodexNativeReadonly(t *testing.T, binary string) {
+func testCompatibleCLIReadonly(t *testing.T, binary string) {
 	f := newFixture(t, binary, "pass")
-	configureFakeCodex(t, f, false)
+	configureCompatibleCLI(t, f, "compatible-worker", false)
 	t.Setenv("BIU_TEST_CODEX_MODE", "readonly-guard")
 	writeTestFile(filepath.Join(f.project, "answer.txt"), "original")
 	id := f.command(initialGoal, "--wait", "run", "--readonly")
@@ -228,14 +238,51 @@ func testCodexNativeReadonly(t *testing.T, binary string) {
 		t.Fatalf("compatible CLI readonly execution lacked the macOS guard: %+v", cmd)
 	}
 	if !slices.Contains(cmd.Argv, `approval_policy="never"`) {
-		t.Errorf("readonly Codex subprocess lacks its approval restriction: %v", cmd.Argv)
+		t.Errorf("readonly compatible CLI lacks its approval restriction: %v", cmd.Argv)
 	}
 	for _, option := range []string{"--ignore-user-config", "--ignore-rules", "--disable"} {
 		if slices.Contains(cmd.Argv, option) {
-			t.Errorf("readonly Codex subprocess unexpectedly overrides CLI configuration with %q: %v", option, cmd.Argv)
+			t.Errorf("readonly compatible CLI unexpectedly overrides CLI configuration with %q: %v", option, cmd.Argv)
 		}
 	}
 	assertFile(t, filepath.Join(f.project, "answer.txt"), "original")
+}
+
+func testNativeReadonlyCLI(t *testing.T, binary string) {
+	for _, tc := range []struct{ name, alias, executable, guard string }{
+		{"configured Codex name", "codex", "local-codex-wrapper", "codex-read-only"},
+		{"resolved TRAE name", "local-trae-wrapper", "traex", "trae-read-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, binary, "pass")
+			t.Setenv("CODEX_HOME", filepath.Join(f.control, "codex state"))
+			t.Setenv("CODEX_SQLITE_HOME", "")
+			t.Setenv("TRAE_HOME", filepath.Join(f.control, "trae state"))
+			t.Setenv("TRAECLI_HOME", "")
+			program := filepath.Join(f.control, tc.executable)
+			alias := filepath.Join(f.control, tc.alias)
+			writeCodexFixture(t, f, program)
+			t.Setenv("BIU_TEST_CODEX_MODE", "native-readonly-args")
+			if err := os.Symlink(program, alias); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(filepath.Join(f.project, "answer.txt"), "original")
+			f.setConfig([]string{alias, "exec", "-s", "{sandbox}", "-"}, 0)
+			s := f.state(f.command(initialGoal, "--wait", "run", "--readonly"))
+			if s.Status != "succeeded" || s.Result == nil || s.Result.Summary != "finished fixture" {
+				t.Fatalf("native readonly result: %+v", s)
+			}
+			var cmd codexInvocation
+			if err := fsutil.ReadJSON(filepath.Join(s.LogDir, "worker.command.json"), &cmd); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{program, "exec", "-s", "read-only", "-c", `approval_policy="never"`, "-"}
+			if cmd.ReadOnlyGuard != tc.guard || !slices.Equal(cmd.Argv, want) {
+				t.Fatalf("native readonly invocation: %+v, want %s and %v", cmd, tc.guard, want)
+			}
+			assertFile(t, filepath.Join(f.project, "answer.txt"), "original")
+		})
+	}
 }
 
 func testCodexSessionFailure(t *testing.T, binary string) {
@@ -329,7 +376,11 @@ func testResumeRejections(t *testing.T, binary string) {
 			if kind == "different readonly scope" {
 				mode = "--readonly"
 				call = ""
-				input = fmt.Sprintf(`{"goal":"gather evidence","repositories":[".",%q]}`, f.control)
+				reviewDir := filepath.Join(f.control, "review scope")
+				if err := os.Mkdir(reviewDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				input = fmt.Sprintf(`{"goal":"gather evidence","repositories":[".",%q]}`, reviewDir)
 			}
 			var id string
 			if kind == "running" || kind == "stopped" {
@@ -460,6 +511,7 @@ func TestCodexWorkerHelper(t *testing.T) {
 		}
 	}
 	fmt.Fprintln(os.Stderr, "fixture call: "+call)
+	mode := os.Getenv("BIU_TEST_CODEX_MODE")
 	if input.Mode == "write" {
 		calls, err := os.OpenFile(os.Getenv("BIU_TEST_CODEX_CALLS"), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
 		if err != nil {
@@ -469,11 +521,17 @@ func TestCodexWorkerHelper(t *testing.T) {
 		calls.Close()
 	}
 	if call == "one-shot" {
+		if mode == "native-readonly-args" {
+			want := []string{"exec", "-s", "read-only", "-c", `approval_policy="never"`, "-"}
+			if !slices.Equal(args, want) {
+				panic(fmt.Sprintf("native readonly CLI received %v, want %v", args, want))
+			}
+			assertFile(t, "answer.txt", "original")
+		}
 		fmt.Println(fakeCodexDelivery)
 		os.Exit(0)
 	}
 
-	mode := os.Getenv("BIU_TEST_CODEX_MODE")
 	delivery := fakeCodexDelivery
 	switch mode {
 	case "implement":

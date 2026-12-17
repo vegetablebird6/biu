@@ -11,7 +11,7 @@
         "-m",
         "deepseek-v4.1-flash-1214",
         "-c",
-        "model_reasoning_effort=\"high\"",
+        "model_reasoning_effort=\"max\"",
         "-s",
         "{sandbox}",
         "-"

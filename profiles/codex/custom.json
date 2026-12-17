@@ -11,7 +11,7 @@
         "-m",
         "gpt-6.2-sol",
         "-c",
-        "model_reasoning_effort=\"high\"",
+        "model_reasoning_effort=\"medium\"",
         "-s",
         "{sandbox}",
         "-"

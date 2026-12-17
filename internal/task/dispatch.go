@@ -114,9 +114,13 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 		return fmt.Errorf("task config must contain the selected worker %q", s.Worker)
 	}
 	argv := job.Argv
+	isDSH := job.Worker.IsDSH()
 	resumable, err := job.Worker.SessionFor(argv[0])
 	if err != nil {
 		return err
+	}
+	if job.ResumeID != "" && (!resumable || !job.Worker.ValidSessionID(job.ResumeID)) {
+		return errors.New("resume session does not match the selected Worker protocol")
 	}
 	logs := t.roundDir(s.round())
 	record := map[string]any{
@@ -149,9 +153,12 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 	var session *worker.Turn
 	if resumable {
 		session = &worker.Turn{
-			ResumeID:    job.ResumeID,
-			Events:      logs.path("worker.events.jsonl"),
-			LastMessage: filepath.Join(scratch, "codex-last-message"),
+			ResumeID: job.ResumeID,
+			Events:   logs.path("worker.events.jsonl"),
+			DSH:      isDSH,
+		}
+		if !session.DSH {
+			session.LastMessage = filepath.Join(scratch, "codex-last-message")
 		}
 		record["session_mode"] = "fresh"
 		if job.ResumeID != "" {
@@ -161,7 +168,7 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 	}
 	var roleEnv, unsetEnv []string
 	if s.Mode == worker.ModeReadonly {
-		plan, err := worker.ProtectReadOnly(argv, s.Repositories, scratch, session)
+		plan, err := job.Worker.ProtectReadOnly(argv, s.Repositories, scratch, session)
 		if err != nil {
 			return fmt.Errorf("protect read-only repositories: %w (command %s)", err, commandFile)
 		}
@@ -174,8 +181,16 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 			}
 		}
 		record["read_only_guard"] = plan.Guard
-	} else if session != nil {
-		argv = session.Command(argv)
+	} else {
+		if isDSH {
+			roleEnv, err = worker.DSHWriteEnvironment(argv, s.Repositories)
+			if err != nil {
+				return err
+			}
+		}
+		if session != nil {
+			argv = session.Command(argv)
+		}
 	}
 	record["launch_argv"] = argv
 	if err := fsutil.WriteJSON(commandFile, record); err != nil {

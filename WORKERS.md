@@ -2,25 +2,25 @@
 
 ## 配置格式
 
-配置文件包含 `workers` 和 `default_worker`。`name` 是点名和设置 `default_worker` 时使用的唯一名称，例如 `codex-worker` 或 `traecli-worker`。`command` 是启动受信任程序的参数数组，第一项为 CLI 的绝对路径或 `PATH` 中的命令名，例如 `codex` 或 `traecli`。多个条目可以共用同一个 `command`。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
+配置文件包含 `workers` 和 `default_worker`。`name` 是点名和设置 `default_worker` 时使用的唯一名称，例如 `codex-worker`、`traecli-worker` 或 `dsh-worker`。`command` 是启动受信任程序的参数数组，第一项为 CLI 的绝对路径或 `PATH` 中的命令名。多个条目可以共用同一个 `command`。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
 
 - `{action}` 展开为 `readonly` 或 `write`。
 - `{sandbox}` 展开为 `read-only` 或 `workspace-write`。
-- 两个占位符都需要单独作为一个参数。使用兼容 CLI 时，以 `"-s", "{sandbox}"` 传入当前模式。
-- macOS 上，ChatGPT.app 自带的 Codex 和 `~/.local/share/traex/current/traex` 指向的安装版本使用各自的原生只读沙箱，命令日志的 `read_only_guard` 分别为 `codex-read-only`、`trae-read-only`。其他安装路径或 Worker 使用 macOS 系统写保护，日志标为 `macos-sandbox`。
-- Linux 和 Windows 的只读任务需要仓库外的受信任原生 Codex 或 TRAE CLI 程序，Linux 需要 ELF。Windows 读写任务都要求 `command` 指向原生 `.exe`，例如 `codex.exe`，安装入口可能另有 `.cmd` 包装。写入权限由 Worker CLI 按配置执行。
+- 两个占位符都需要单独作为一个参数。Codex 和 TRAE CLI 使用 `"-s", "{sandbox}"`，dsh 使用 `"--permission-mode", "{sandbox}"`。
+- macOS 按配置的命令名或解析后的程序名识别 `codex`、`trae`、`traecli`、`traex`，并按下文的 headless 协议识别 dsh。这三类 Worker 使用各自的原生只读沙箱，可配置绝对路径或包装脚本。命令日志的 `read_only_guard` 分别为 `codex-read-only`、`trae-read-only` 和 `dsh-read-only`。其他 Worker 使用系统写保护，记录为 `macos-sandbox`。
+- Linux 和 Windows 的只读任务需要仓库外的受信任原生 Codex 或 TRAE CLI 程序，Linux 需要 ELF。Windows 上只读和写任务都要求 `command` 指向原生 `.exe`，例如 `codex.exe`，安装入口可能另有 `.cmd` 包装。写入权限由 Worker CLI 按配置执行。
 - Windows 只读任务需要 Worker CLI 已具备原生沙箱能力。biu 默认给 Codex 选择 `mxc`，给 TRAE CLI 选择 `unelevated`。自动回归检查配置和参数。真实 CLI 沙箱可用性按[只读保护对照用例](TESTING.md#对照验证真实-cli-的只读保护)在目标环境核对。
-- Codex 原生只读任务要求 `CODEX_HOME` 和非空的 `CODEX_SQLITE_HOME` 位于所选仓库的工作树之外。相对路径从 Worker 工作目录解析，符号链接按实际指向检查。
+- 原生只读任务的程序和状态目录必须位于所有目标工作树之外，符号链接按实际指向检查。Codex 检查 `CODEX_HOME` 及非空的 `CODEX_SQLITE_HOME`，TRAE CLI 检查 `TRAE_HOME` 和 `TRAECLI_HOME`，dsh 检查 `DSH_HOME`。相对状态路径从 Worker 工作目录解析。
 
-Worker 条目可设置 `"supports_resume": true`。省略或填 `false` 时每次开新会话。启用时，`command` 须使用 `exec ... -s {sandbox} -` 的形式，且 CLI 须支持 `--json` 事件、`-o FILE` 最后一条回复和按原生会话 ID 执行 `exec resume`。四份示例都已启用，续接实测 CLI 为 Codex 和 TRAE CLI。其他 CLI 须兼容同一协议。biu 会拒绝不兼容的命令参数，`true` 和 `--ephemeral` 同时使用也会直接报错。只读任务仍需通过本平台的受信任程序、路径和权限校验。
+Worker 条目可设置 `"supports_resume": true`。省略或填 `false` 时每次开新会话。Codex 和 TRAE CLI 使用 `exec ... -s {sandbox} -`，通过 `--json` 输出事件、`-o FILE` 保存最后一条回复，并用 `exec resume` 按原生会话 ID 续接。dsh 使用下文的 headless 协议。随包示例均启用续接。biu 会拒绝不兼容的命令参数，`true` 和 `--ephemeral` 同时使用也会直接报错。只读任务仍需通过本平台的受信任程序、路径和权限校验。
 
-两款 CLI 的 `config.json` 沿用本机设置，`custom.json` 显式指定模型和思考强度。只读和写任务都由 CLI 读取自己的配置。`default_worker` 选择 Worker 条目。配置文件及多 Worker 合并示例见 [README](README.md#选择-worker-配置)。
+Codex 和 TRAE CLI 的 `config.json` 沿用本机设置，`custom.json` 显式指定模型和思考强度。`default_worker` 选择 Worker 条目。配置文件及多 Worker 合并示例见 [README](README.md#选择-worker-配置)。
 
-原生只读任务传入 `-s read-only`，禁止自动升权。原生沙箱不可用时任务报错，保持原授权。biu 保留 CLI 自己的规则和工具设置。MCP、插件和其他外部工具可能在原生沙箱之外运行，由用户和 CLI 管理其权限。CLI 自身写日志和状态时也可能不受原生沙箱约束，相关目录应配置在工作树之外。
+biu 校验原生只读参数并禁止自动升权。用户负责选择信任的 CLI 和包装脚本，确保它们执行原生只读约束。原生沙箱不可用时任务报错。biu 保留 CLI 的规则和工具设置，可能在沙箱之外运行的 MCP、插件和其他外部工具由用户和 CLI 管理权限。
 
 ### 可选的模型设置
 
-可以在 Worker 的 `command` 中单独或同时指定供应商、模型和思考强度。未指定的项沿用 CLI 设置。下面的 JSON 是一个 `workers` 条目，将示例值换成本机 CLI 支持的值。
+Codex 和 TRAE CLI 可在 `command` 中单独或同时指定供应商、模型和思考强度。未指定的项沿用 CLI 设置。下面的 JSON 是一个 `workers` 条目，将示例值换成本机 CLI 支持的值。
 
 ```json
 {
@@ -36,7 +36,32 @@ Worker 条目可设置 `"supports_resume": true`。省略或填 `false` 时每�
 }
 ```
 
-TRAE CLI 只读任务沿用原有登录目录，结束后清理本轮临时目录，biu 保留任务结果、证据和日志。原生 CLI 状态目录须位于所选仓库的工作树之外。
+TRAE CLI 只读任务沿用原有登录目录，本轮 SQLite 临时目录在任务结束后清理。
+
+### dsh headless
+
+用 [dsh 示例](profiles/dsh/config.json) 配置支持 `headless` 协议的 `dsh-worker`。只读和写任务都由 dsh 加载原有 `DSH_HOME`，默认是 `~/.dsh`。默认 DeepSeek 路由依次从启动环境、工作目录的 `.env` 和 `$DSH_HOME/.env` 读取 `DEEPSEEK_API_KEY`。headless 默认禁用桌面端保存的密钥和登录凭据。
+
+- macOS 只读任务传入 `--permission-mode read-only --approval-policy never`，模型配置和权限预设由 dsh 加载。使用可信的 profile 和插件，并保留 `read-only` 预设中的 `sandbox: read-only` 映射。Linux 和 Windows 的 dsh 仅支持写任务，Windows 的命令须指向原生 `.exe`。
+- 启用 `"supports_resume": true` 时，biu 自动加 `--json`，从 `session` 事件读取 `sessionId`，从 `final` 事件读取结果，并在续接时加 `--session-id`。首次和续接调用均以 `-` 结尾，从标准输入接收任务。配置里的权限和审批参数在两次调用中都生效。
+- `worker.exit.json` 中的 `usage` 按本轮 `status` 事件中 `phase` 为 `step_end` 的用量汇总。每步的输入量用 `totalTokens` 减去 `outputTokens`，未提供 `totalTokens` 时，将未缓存输入与已上报的缓存读写相加。输入和输出分别汇总为 `input_tokens` 和 `output_tokens`。`cached_input_tokens`、`cache_write_input_tokens` 和 `reasoning_output_tokens` 只汇总明确上报的分项。任一步用量缺失或计数矛盾时，本轮省略 `usage`。
+
+使用 API 中转时，可选用 [dsh 自定义示例](profiles/dsh/custom.json)中的 `dsh-magpie-worker`。biu 只启动 `--profile magpie` 指定的 profile，缺失时直接报错。自定义 profile 须基于 headless 模板，名称可用英文字母、数字或下划线开头，后续也可包含点号和连字符。
+
+仅在 `magpie` 尚未创建时运行以下命令。`--from-default-profile` 会替换已有同名配置。
+
+```sh
+dsh --profile magpie --from-default-profile headless --help
+```
+
+在 `$DSH_HOME/profiles/magpie/cordis.patch.yml` 配置中转供应商及其模型，用 `agent-default-model` 选择默认模型。通过 `apiKeyEnv` 引用密钥环境变量，在启动 biu 的环境中设置该变量。
+
+```yaml
+- id: agent-default-model
+  config:
+    provider: your-provider-id
+    model: your-model-id
+```
 
 ### 迁移旧配置
 
@@ -97,7 +122,7 @@ Worker 应在本轮结束前关闭自己启动的后台服务。macOS 和 Linux 
 
 ### 试跑 TRAE CLI
 
-先按本机 CLI 的方式登录。在 biu 解压目录或源码目录运行。下面默认沿用本机模型，需试跑显式配置时可把路径改为 `profiles/traecli/custom.json` 并按账号调整模型和思考强度。`BIU_CONFIG` 仅用于试跑，已有配置保留。若示例中的命令名找不到原生 CLI，先在示例的副本中填写实际路径，再把下面的配置路径指向该副本。
+先按本机 CLI 的方式登录。在 biu 解压目录或源码目录运行。下面默认沿用本机模型，需试跑显式配置时可把路径改为 `profiles/traecli/custom.json` 并按账号调整模型和思考强度。`BIU_CONFIG` 仅用于试跑，已有配置保留。示例中的命令名不可用时，在配置副本中填写符合本平台要求的绝对路径，并将 `BIU_CONFIG` 指向该副本。
 
 macOS 或 Linux
 
@@ -164,7 +189,7 @@ printf '%s\n' '{"feedback":"节点首轮失败后没有重试。预期最大次�
 
 Worker 从标准输入读取 JSON。字段有 `task_id`、`round`、`mode`（`readonly` 或 `write`）、`goal`、`instructions`、`repositories` 和 `worker`。重开时另有 `feedback`，续接时另有 `resume_from` 和 `resume_from_round`。执行和写入范围以本轮请求为准。
 
-标准输出提供最终 JSON，诊断写到标准错误。使用原生续接的调用从 CLI 的最后一条回复读取 JSON。结果中的 `summary` 是非空结论，`evidence` 是至少含一条非空字符串的数组，`untested` 是可选的未测项数组。
+标准输出提供最终 JSON，诊断写到标准错误。使用原生执行协议时，从 CLI 的最终回复读取 JSON。结果中的 `summary` 是非空结论，`evidence` 是至少含一条非空字符串的数组，`untested` 是可选的未测项数组。
 
 ```json
 {"summary":"缺列时报告全部列名","evidence":["运行缺列样例，退出码为 1，输出包含缺少的两列"],"untested":["大文件导入"]}

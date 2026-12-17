@@ -13,8 +13,6 @@ import (
 	"biu/internal/fsutil"
 )
 
-const installedCodex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
-
 type ReadOnlyCommand struct {
 	Argv     []string
 	Env      []string
@@ -23,7 +21,7 @@ type ReadOnlyCommand struct {
 	Trae     bool
 }
 
-func ProtectReadOnly(argv, repositories []string, scratch string, session *Turn) (ReadOnlyCommand, error) {
+func (w Definition) ProtectReadOnly(argv, repositories []string, scratch string, session *Turn) (ReadOnlyCommand, error) {
 	for _, repo := range repositories {
 		path, err := filepath.EvalSymlinks(repo)
 		if err != nil {
@@ -36,26 +34,35 @@ func ProtectReadOnly(argv, repositories []string, scratch string, session *Turn)
 			return ReadOnlyCommand{}, fmt.Errorf("temporary directory is inside read-only repository %s", repo)
 		}
 	}
+	dsh := w.IsDSH()
+	if dsh && runtime.GOOS != "darwin" {
+		return ReadOnlyCommand{}, errors.New("read-only DSH Workers require macOS")
+	}
 	program, err := filepath.EvalSymlinks(argv[0])
 	if err != nil {
 		return ReadOnlyCommand{}, err
 	}
+	if dsh {
+		return protectDSHReadOnly(program, argv, repositories, scratch, session)
+	}
 	if runtime.GOOS != "darwin" {
 		return protectPortableReadOnly(program, argv, repositories, scratch, session)
 	}
-	if cli := macOSNativeReadOnlyCLI(program); cli != "" {
+	cli := nativeCLIName(program)
+	if cli == "" && len(w.Command) > 0 {
+		cli = nativeCLIName(w.Command[0])
+	}
+	if cli != "" {
 		return protectNativeReadOnly(cli, program, argv, repositories, scratch, session)
 	}
 	var unsetEnv []string
-	if session != nil || nativeCLIName(program) != "" {
+	if session != nil {
 		var ok bool
 		argv, ok = nativeReadOnlyArgs(argv)
 		if !ok {
 			return ReadOnlyCommand{}, errors.New("unsupported read-only exec arguments")
 		}
 		unsetEnv = []string{"CODEX_EXEC_SERVER_URL", "TRAECLI_EXEC_SERVER_URL"}
-	}
-	if session != nil {
 		argv = session.Command(argv)
 	}
 	const profile = `(version 1) (allow default) (deny file-write*) (allow file-write* (subpath (param "WORKER_SCRATCH"))) (allow file-write-data (literal "/dev/null"))`
@@ -63,23 +70,87 @@ func ProtectReadOnly(argv, repositories []string, scratch string, session *Turn)
 	return ReadOnlyCommand{Argv: append(cmd, argv...), UnsetEnv: unsetEnv, Guard: "macos-sandbox"}, nil
 }
 
-func macOSNativeReadOnlyCLI(program string) string {
-	if program == installedCodex {
-		return "codex"
+func worktreeRoots(repositories []string) ([]string, error) {
+	roots := append([]string(nil), repositories...)
+	for _, repo := range repositories {
+		root, err := fsutil.WorktreeRoot(repo)
+		if err != nil {
+			return nil, err
+		}
+		if root != repo {
+			roots = append(roots, root)
+		}
 	}
-	userDir, err := os.UserHomeDir()
+	return roots, nil
+}
+
+func nativeReadOnlyRoots(repositories []string, scratch string) ([]string, error) {
+	roots, err := worktreeRoots(repositories)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	installDir, err := filepath.EvalSymlinks(filepath.Join(userDir, ".local", "share", "traex"))
-	if err != nil {
-		return ""
+	_, err = outsideReadOnlyScope("temporary directory", scratch, roots)
+	return roots, err
+}
+
+func checkReadOnlyExecutable(program string, roots []string) error {
+	// The executable is already resolved. Canonicalize its directory for case-insensitive APFS.
+	if runtime.GOOS == "darwin" {
+		program = filepath.Dir(program)
 	}
-	installedTrae, err := filepath.EvalSymlinks(filepath.Join(installDir, "current", "traex"))
-	if err == nil && program == installedTrae && fsutil.Within(installDir, installedTrae) {
-		return "trae"
+	_, err := outsideReadOnlyScope("worker executable", program, roots)
+	return err
+}
+
+func (plan *ReadOnlyCommand) protectMacOSEnvironment(roots []string) {
+	plan.Env = append(plan.Env, "PATH="+macOSReadOnlyPath(roots))
+	// These can load code or write files before a tool sandbox starts.
+	plan.UnsetEnv = append(plan.UnsetEnv, "NODE_OPTIONS", "NODE_PATH", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE", "NODE_REDIRECT_WARNINGS")
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "DYLD_") {
+			plan.UnsetEnv = append(plan.UnsetEnv, name)
+		}
 	}
-	return ""
+}
+
+func macOSReadOnlyPath(roots []string) string {
+	var dirs []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		// Relative entries and empty entries are resolved from the task's working directory.
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil || macOSPathInTask(resolved, roots) {
+			continue
+		}
+		// A directory outside the task can still link its Node executable into the task.
+		if node, err := filepath.EvalSymlinks(filepath.Join(resolved, "node")); err == nil && macOSPathInTask(filepath.Dir(node), roots) {
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	if len(dirs) == 0 {
+		// An empty PATH would let /usr/bin/env search the current directory.
+		return "/dev/null"
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+func macOSPathInTask(dir string, roots []string) bool {
+	for _, root := range roots {
+		if fsutil.Within(root, dir) {
+			return true
+		}
+		if fsutil.Within(strings.ToLower(root), strings.ToLower(dir)) {
+			resolved, err := fsutil.Canonical(dir)
+			if err != nil || fsutil.Within(root, resolved) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func nativeReadOnlyArgs(argv []string) ([]string, bool) {

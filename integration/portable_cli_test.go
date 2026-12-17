@@ -31,22 +31,10 @@ func TestPortableCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
-	goExe := filepath.Join(runtime.GOROOT(), "bin", "go"+suffix)
 	binary := filepath.Join(root, "biu's 工具"+suffix)
-	codex := filepath.Join(root, "codex"+suffix)
 	ordinary := filepath.Join(root, "fixture worker"+suffix)
 	for dir, output := range map[string]string{"..": binary, "./testdata/portable-worker": ordinary} {
-		cmd := exec.Command(goExe, "build", "-o", output, dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", dir, err, out)
-		}
-	}
-	workerBinary, err := os.ReadFile(ordinary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(codex, workerBinary, 0700); err != nil {
-		t.Fatal(err)
+		buildPortableProgram(t, suffix, dir, output)
 	}
 	t.Setenv("BIU_HOME", home)
 	t.Setenv("BIU_CONFIG", "")
@@ -78,7 +66,7 @@ func TestPortableCLI(t *testing.T) {
 		Workers: []worker.Definition{
 			{Name: "one-shot", Command: []string{ordinary}},
 			{Name: "resumable", Command: []string{ordinary, "exec", "-s", "{sandbox}", "-"}, SupportsResume: true},
-			{Name: "ephemeral", Command: []string{codex, "exec", "--ephemeral", "-s", "{sandbox}", "-"}},
+			{Name: "ephemeral", Command: []string{ordinary, "exec", "--ephemeral", "-s", "{sandbox}", "-c", `approval_policy="never"`, "-"}},
 		},
 	}
 	if err := fsutil.WriteJSON(filepath.Join(home, "config.json"), cfg); err != nil {
@@ -166,7 +154,11 @@ func TestPortableCLI(t *testing.T) {
 			t.Fatalf("ephemeral read-only task unexpectedly has a native session: %+v", review)
 		}
 		assertPortableFile(t, filepath.Join(review.LogDir, "worker.command.json"), `"session_mode": "one-shot"`)
+		assertPortableFile(t, filepath.Join(review.LogDir, "worker.command.json"), `"read_only_guard": "macos-sandbox"`)
 		assertPortableFile(t, filepath.Join(project, "answer.txt"), goal)
+		if _, err := os.Lstat(filepath.Join(project, "forbidden.txt")); !os.IsNotExist(err) {
+			t.Fatalf("readonly wrote to the repository: %v", err)
+		}
 	})
 	fallbackID := start(`{"feedback":"Correct the original delivery using its original scope."}`, "--wait", "reopen", fencedID, "1")
 	fallback := status(fallbackID)
@@ -296,6 +288,15 @@ func TestPortableCLI(t *testing.T) {
 		t.Fatalf("delete changed another task: %+v", current)
 	}
 	assertPortableFile(t, filepath.Join(project, "answer.txt"), followUpGoal)
+}
+
+func buildPortableProgram(t *testing.T, suffix, dir, output string) {
+	t.Helper()
+	goExe := filepath.Join(runtime.GOROOT(), "bin", "go"+suffix)
+	cmd := exec.Command(goExe, "build", "-o", output, dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", dir, err, out)
+	}
 }
 
 type portableStatus struct {

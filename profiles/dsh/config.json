@@ -1,0 +1,18 @@
+{
+  "default_worker": "dsh-worker",
+  "workers": [
+    {
+      "name": "dsh-worker",
+      "supports_resume": true,
+      "command": [
+        "dsh",
+        "headless",
+        "--permission-mode",
+        "{sandbox}",
+        "--approval-policy",
+        "never",
+        "-"
+      ]
+    }
+  ]
+}

@@ -108,11 +108,14 @@ func TestWorkerConfigExamples(t *testing.T) {
 	const traeModel = "deepseek-v4.1-flash-1214"
 	type workerExample struct {
 		name, program, model, effort string
+		profile                      string
 	}
 	codex := workerExample{name: "codex-worker", program: "codex"}
-	codexCustom := workerExample{"codex-worker", "codex", codexModel, "high"}
+	codexCustom := workerExample{name: "codex-worker", program: "codex", model: codexModel, effort: "medium"}
 	trae := workerExample{name: "traecli-worker", program: "traecli"}
-	traeCustom := workerExample{"traecli-worker", "traecli", traeModel, "high"}
+	traeCustom := workerExample{name: "traecli-worker", program: "traecli", model: traeModel, effort: "max"}
+	dsh := workerExample{name: "dsh-worker", program: "dsh"}
+	dshCustom := workerExample{name: "dsh-magpie-worker", program: "dsh", profile: "magpie"}
 
 	check := func(t *testing.T, cfg Config, requested string, want workerExample) {
 		t.Helper()
@@ -126,6 +129,15 @@ func TestWorkerConfigExamples(t *testing.T) {
 		}
 		if resumes, err := worker.SessionFor(want.program); err != nil || !resumes {
 			t.Fatalf("worker %q must enable native resume: %v (%v)", name, resumes, err)
+		}
+		if want.program == "dsh" {
+			prefix := []string{"dsh", "headless"}
+			if want.profile != "" {
+				prefix = []string{"dsh", "--profile", want.profile}
+			}
+			if !slices.Equal(worker.Command[:len(prefix)], prefix) {
+				t.Fatalf("worker %q command must select %v, got %v", name, prefix, worker.Command)
+			}
 		}
 		var models, efforts []string
 		for i, arg := range worker.Command[:len(worker.Command)-1] {
@@ -160,6 +172,8 @@ func TestWorkerConfigExamples(t *testing.T) {
 		{"custom.json", codexCustom},
 		{"config.json", trae},
 		{"custom.json", traeCustom},
+		{"config.json", dsh},
+		{"custom.json", dshCustom},
 	} {
 		path := filepath.Join("profiles", example.worker.program, example.file)
 		t.Run(path, func(t *testing.T) {
@@ -180,26 +194,26 @@ func TestWorkerConfigExamples(t *testing.T) {
 		}
 		blocks := strings.Split(strings.ReplaceAll(string(doc), "\r\n", "\n"), "\n```json\n")
 		for _, example := range []struct {
-			name          string
-			first, second workerExample
+			name    string
+			workers []workerExample
 		}{
-			{"Codex and TRAE CLI", codex, traeCustom},
-			{"two TRAE CLI workers",
-				workerExample{"trae-fast-worker", "traecli", traeModel, "medium"},
-				workerExample{"trae-pro-worker", "traecli", codexModel, "high"}},
+			{"Codex, TRAE CLI and dsh", []workerExample{codex, traeCustom, dshCustom}},
+			{"two TRAE CLI workers", []workerExample{
+				{name: "trae-fast-worker", program: "traecli", model: traeModel, effort: "medium"},
+				{name: "trae-pro-worker", program: "traecli", model: codexModel, effort: "high"},
+			}},
 		} {
 			t.Run(example.name, func(t *testing.T) {
 				var matching []string
 				for _, block := range blocks[1:] {
 					body, _, closed := strings.Cut(block, "\n```")
 					if closed && strings.Contains(body, `"workers"`) &&
-						strings.Contains(body, fmt.Sprintf("%q", example.first.name)) &&
-						strings.Contains(body, fmt.Sprintf("%q", example.second.name)) {
+						strings.Contains(body, fmt.Sprintf("%q", example.workers[0].name)) {
 						matching = append(matching, body)
 					}
 				}
 				if len(matching) != 1 {
-					t.Fatalf("expected one configuration JSON block with both workers, got %d", len(matching))
+					t.Fatalf("expected one configuration JSON block with worker %q, got %d", example.workers[0].name, len(matching))
 				}
 				path := filepath.Join(t.TempDir(), "config.json")
 				writeTestFile(path, matching[0])
@@ -207,11 +221,13 @@ func TestWorkerConfigExamples(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(cfg.Workers) != 2 {
-					t.Fatalf("expected two configured workers, got %d", len(cfg.Workers))
+				if len(cfg.Workers) != len(example.workers) {
+					t.Fatalf("expected %d configured workers, got %d", len(example.workers), len(cfg.Workers))
 				}
-				check(t, cfg, "", example.first)
-				check(t, cfg, example.second.name, example.second)
+				check(t, cfg, "", example.workers[0])
+				for _, worker := range example.workers[1:] {
+					check(t, cfg, worker.name, worker)
+				}
 			})
 		}
 	})

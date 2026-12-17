@@ -43,16 +43,16 @@ Skill 负责识别调用并运行 `biu router-rules`。命令返回本机调用�
 
 用户在 `~/.biu/config.json` 里用 `name` 给 Worker 命名，用 `command` 指定实际运行的 CLI 和参数。新派工默认使用 `default_worker`，用户点名时只接受已配置的名称。Router 无需逐轮询问。
 
-**选 Worker 和选模型是两件事。** 首次安装默认选 `codex-worker`。Codex 和 TRAE CLI 各有两份配置。`config.json` 沿用本机 CLI 的供应商、模型和思考强度，`custom.json` 指定模型和思考强度，其他设置仍由 CLI 决定。升级保留个人配置。
+**选 Worker 和选模型是两件事。** 首次安装默认选 `codex-worker`。Codex 和 TRAE CLI 的 `config.json` 沿用本机 CLI 的供应商、模型和思考强度，`custom.json` 指定模型和思考强度。dsh 两份示例分别加载默认 headless 和指定的 `magpie` profile，模型由所选 profile 加载。升级保留个人配置。
 
 同一个 CLI 只需安装一次。可以把[不同 CLI 的 Worker](README.md#配置多个-worker) 放进同一个 `workers` 数组，也可以给[同一个 CLI 配置多个 Worker](README.md#同一个-cli-配置多个-worker)。每个 `name` 在配置内唯一。例如把 `trae-fast-worker` 设为默认，用户要求“用 trae-pro-worker 重新评估一下方案”时，这一轮改用指定条目，新开会话。即使两个条目调用同一个程序，也不能跨 Worker 续接。
 
-- 读写和只读任务都由 CLI 自行加载配置。用户可在 `command` 中通过 `-c model_provider=…`、`-m …`、`-c model_reasoning_effort=…` 分别指定供应商、模型和思考强度。未指定项仍由 CLI 决定。biu 不解析配置文件、不维护模型或供应商名单。参数示例见 [Worker 接入指南](WORKERS.md)。
-- 只读时 Router 写明取证范围和禁止修改的要求，biu 向 CLI 传入 `-s read-only` 并禁止自动提权。无法建立只读保护时直接报错。用户和 CLI 管理的 MCP、钩子或扩展可能在沙箱外运行，不能把原生只读当作对所有外部工具的写入保证。
+- 读写和只读任务都由 CLI 自行加载配置。Codex 和 TRAE CLI 用户可在 `command` 中通过 `-c model_provider=…`、`-m …`、`-c model_reasoning_effort=…` 分别指定供应商、模型和思考强度。未指定项仍由 CLI 决定。参数示例见 [Worker 接入指南](WORKERS.md)。
+- 只读时 Router 写明取证范围和禁止修改的要求，biu 向 CLI 传入对应的只读参数并禁止自动提权。无法建立只读保护时直接报错。用户和 CLI 管理的 MCP、钩子或扩展可能在原生沙箱外运行。
 
-[codex-worker](profiles/codex/config.json) 和 [traecli-worker](profiles/traecli/config.json) 都明确配置 `"supports_resume": true`，只读、读写各自可以续接。省略或设为 `false` 时每次新开会话。
+[codex-worker](profiles/codex/config.json)、[traecli-worker](profiles/traecli/config.json) 和 [dsh-worker](profiles/dsh/config.json) 都明确配置 `"supports_resume": true`，各平台支持的执行模式可各自续接。省略或设为 `false` 时每次新开会话。
 
-这项配置声明 Worker 兼容 biu 当前使用的会话协议。CLI 首轮须能输出会话 ID 和最终结果，下一轮能用 `exec resume` 按 ID 恢复上下文。biu 按配置组装命令、核对返回的 ID，不按程序名猜测续接能力，也不额外启动进程探测。协议不兼容时直接报告错误。只读沙箱仍单独校验。
+这项配置声明 Worker 兼容对应的会话协议。CLI 首轮输出会话 ID 和最终结果，下一轮按 ID 恢复上下文。Codex 和 TRAE CLI 使用 `exec resume`，dsh 在原有 headless profile 上带 `--session-id`。biu 按配置组装命令并核对返回的 ID。协议不兼容时直接报告错误。只读沙箱仍单独校验。
 
 ## 完成后，追问、修错和加需求怎么分
 
@@ -114,21 +114,21 @@ Worker 退出成功且交回格式有效的结果，记为 `succeeded`。一次�
 
 ## 平台差异放在哪里
 
-支持四个构建目标。三种系统共用任务、配置、日志和会话协议。Skill 选择终端入口，biu 处理本机进程、文件锁和只读保护。看板随对应平台的二进制运行。聊天派工还需要配置、Skill 和已登录的 Worker CLI。Go 和 macOS 的 C 工具链用于源码构建。
+支持四个构建目标。三种系统共用任务、配置、日志和会话协议。Skill 选择终端入口，biu 处理本机进程、文件锁和只读保护。看板随对应平台的二进制运行。聊天派工还需要配置、Skill 和已配置凭据的 Worker CLI。Go 和 macOS 的 C 工具链用于源码构建。
 
 | 平台 | 启动和清理 | 只读约束 |
 | --- | --- | --- |
-| macOS arm64 | 跟踪进程及后代，进程查询被拒时用系统接口核验同一身份。无法确认则报错 | 识别到受支持安装路径的 Codex 和 TRAE CLI 后，使用各自原生只读沙箱。其他 Worker 仍使用系统外层写保护 |
+| macOS arm64 | 跟踪进程及后代，进程查询被拒时用系统接口核验同一身份。无法确认则报错 | 按命令名识别 Codex 和 TRAE CLI，按协议识别 dsh，使用各自的原生只读沙箱。其余 Worker 使用系统外层写保护 |
 | Linux amd64、arm64 | 用 procfs 核对进程身份和会话 | 受信任的原生 CLI，检查命令、路径和原生只读参数 |
 | Windows amd64 | PowerShell 入口，使用 Job Object 管理整组进程，用文件锁保护并发 | 受信任的原生可执行文件，需要对应 CLI 支持受限只读 |
 
-会话保存与只读保护分开验收。biu 核验原生 CLI 的可执行文件、参数和状态目录。Codex 的 `CODEX_HOME` 和显式指定的 `CODEX_SQLITE_HOME` 必须位于所有目标工作树外。TRAE 沿用仓外登录目录，只读任务使用临时 SQLite 目录，结束后清理。配置冲突时在启动前报错。用 `worker.command.json` 中的 `read_only_guard` 和 `launch_argv` 核对实际启动方式。每个平台的真实 CLI 隔离都要在对应宿主上单独验证，交叉编译和模拟 Worker 测试无法证明实际拒写。
+会话保存与只读保护分开验收。对于原生只读任务，biu 校验只读参数，并拒绝解析后位于目标工作树内的程序或 CLI 状态目录。macOS 原生只读允许使用自定义路径或包装脚本，由用户信任配置的程序执行原生沙箱。用 `worker.command.json` 中的 `read_only_guard` 和 `launch_argv` 核对实际启动方式。每个平台的真实 CLI 隔离都要在对应宿主上单独验证。
 
 ## 设计取舍的来源
 
 工作目录选择和按需复核曾对照 T3 Code、Orca 和 AgentDock 的做法。把补需求和返工交回原 Worker 借鉴了 Orca 的编排思路。biu 每次启动 CLI，续接时用指定的原生会话 ID 恢复上下文，无需常驻 Worker。
 
-最初加 macOS 外层沙箱，是因为仅凭 CLI 的只读参数还无法确认内置编辑工具会被拦截。后来在隔离样例中验证了 TRAE CLI 0.223.0 能读取未提交内容，且 Shell 重定向和内置 Edit 都被拒绝，才对已识别的安装改用原生保护。这两个入口的实测不能外推到任意工具和版本。
+最初加 macOS 外层沙箱，是因为内置编辑工具的拒写行为还需验证。TRAE CLI 0.223.0 的隔离样例曾验证读取未提交内容、拒绝 Shell 重定向和拒绝内置 Edit。原生只读的实际行为以所配置 CLI 和工具的对照结果为准。
 
 ## 如何验收这套分工
 
@@ -136,7 +136,7 @@ Worker 退出成功且交回格式有效的结果，记为 `succeeded`。一次�
 2. 完成后插入独立只读复核。原交付缺陷在原任务下返工，保留原标准、反馈和证据。新增要求另建任务，两者均优先续接实现会话。追问已有证据不新增调用。模拟原会话失效，核对失败只调用一次，明确恢复后可在原任务下新开会话。
 3. 做只读对照时，确认写模式能改同一批测试文件。首轮和续接后都要核对只读参数、实际工具拒写结果、前后文件快照和 Git 状态。没有尝试写入时，模型口头拒绝不能作为证据。单独用原生 CLI 取到的工具回执与 biu 派发日志分开记录。
 4. 每个平台独立验证正常执行、停止、超时、并发、日志和删除。单独记录编译、模拟 Worker、真实 CLI 和聊天入口的覆盖情况。
-5. 分别加载两款 CLI 的 `config.json` 和 `custom.json`。对照原生会话记录核验读写和只读的实际设置与沙箱，覆盖默认继承、单项覆盖和指定模型与思考强度。续接后再次验证只读拒写。
+5. 分别加载 Codex 和 TRAE CLI 的 `config.json` 和 `custom.json`。对照原生会话记录核验读写和只读的实际设置与沙箱，覆盖默认继承、单项覆盖和指定模型与思考强度。续接后再次验证只读拒写。dsh 使用两份示例验证各模式的续接和本轮用量，见 [dsh 会话和用量](TESTING.md#dsh-会话和用量)。
 6. 分别试用跨 CLI 组合和同一个 CLI 的多模型组合。核验默认选择、点名切换和原生会话隔离。尝试跨 Worker 续接时必须在启动前报错。
 
 [实际编排规则](router-rules.md) · [Worker 接入指南](WORKERS.md) · [回归用例](TESTING.md)

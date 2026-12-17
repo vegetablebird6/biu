@@ -13,6 +13,26 @@ import (
 	"biu/internal/worker"
 )
 
+func TestTaskViewRedactsDSHSessionIDs(t *testing.T) {
+	logs := task(t.TempDir())
+	const nativeID = "session-381b8467-e63d-443d-b0af-faf021f75915"
+	const errorMessage = "cannot adopt session " + nativeID
+	for name, content := range map[string]string{
+		"worker.events.jsonl": `{"type":"error","sessionId":"` + nativeID + `","nested":{"sessionId":"malformed-id"},"message":"` + errorMessage + `"}` + "\n",
+		"worker.stderr.log":   errorMessage,
+	} {
+		writeTestFile(logs.path(name), content)
+		log, err := logs.tailViewLog(name, "")
+		if err != nil || strings.Contains(log.Text, nativeID) || strings.Contains(log.Text, "sessionId") ||
+			strings.Contains(log.Text, "malformed-id") || !strings.Contains(log.Text, "cannot adopt session") {
+			t.Fatalf("redacted %s = %+v, %v", name, log, err)
+		}
+	}
+	if reason := redactViewReason(errorMessage, ""); reason != "cannot adopt session [已隐藏]" {
+		t.Fatalf("redacted reason = %q", reason)
+	}
+}
+
 func TestTaskView(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BIU_HOME", home)

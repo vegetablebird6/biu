@@ -52,8 +52,7 @@ func checkResumeCommand(source task, round int, selected worker.Definition, exec
 	if err := fsutil.ReadJSON(source.roundDir(round).path("config.json"), &prior); err != nil {
 		return err
 	}
-	resumable, err := selected.SessionFor(executable)
-	if err != nil || !resumable || selected.Name != prior.Worker.Name ||
+	if !selected.SupportsResume || selected.Name != prior.Worker.Name ||
 		!slices.Equal(selected.Command, prior.Worker.Command) {
 		return fmt.Errorf("resume source %s worker configuration has changed", source.id())
 	}

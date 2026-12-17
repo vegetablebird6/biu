@@ -66,9 +66,15 @@ func TestRun(t *testing.T) {
 	t.Run("reopen resumes once and recovers explicitly", func(t *testing.T) { testReopenFailure(t, binary) })
 	t.Run("reopen after disabling resume requires fresh", func(t *testing.T) { testReopenWithoutResumeSupport(t, binary) })
 	t.Run("reopen recovers interrupted preparation", func(t *testing.T) { testInterruptedReopen(t, binary) })
-	t.Run("native Codex readonly protection", func(t *testing.T) {
+	t.Run("compatible Worker uses macOS readonly protection", func(t *testing.T) {
 		requireMacSandbox(t)
-		testCodexNativeReadonly(t, binary)
+		testCompatibleCLIReadonly(t, binary)
+	})
+	t.Run("native CLI uses readonly arguments outside the worktree", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("fixture shell scripts use macOS native CLI dispatch")
+		}
+		testNativeReadonlyCLI(t, binary)
 	})
 	t.Run("native session failures are not retried", func(t *testing.T) { testCodexSessionFailure(t, binary) })
 	t.Run("incompatible resume sources are rejected", func(t *testing.T) { testResumeRejections(t, binary) })

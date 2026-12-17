@@ -166,7 +166,7 @@ func reopenTask(home, id string, round int, fresh bool, in io.Reader) (task, err
 			return false, fmt.Errorf("cannot reopen task %s in state %s", id, prior.Status)
 		}
 		if !fresh && resumable && prior.SessionID != "" {
-			if !worker.ValidSessionID(prior.SessionID) {
+			if !selected.ValidSessionID(prior.SessionID) {
 				return false, fmt.Errorf("task %s round %d has an invalid native session ID", id, round)
 			}
 			if _, err := os.Lstat(logs.path("session-successor")); errors.Is(err, os.ErrNotExist) {

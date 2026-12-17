@@ -19,6 +19,13 @@ func main() {
 }
 
 func run() error {
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "headless" {
+		return runDSH(args[1:])
+	}
+	if len(args) > 1 && args[0] == "--profile" {
+		return runDSH(args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "heartbeat" {
 		f, err := os.Create("heartbeat")
 		if err != nil {

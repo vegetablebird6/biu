@@ -245,6 +245,7 @@ func (t task) viewState(path string) (state, time.Time, error) {
 
 func redactViewReason(reason, sessionID string) string {
 	reason = resumeMismatch.ReplaceAllString(reason, `${1}[已隐藏]${2}[已隐藏]`)
+	reason = worker.RedactDSHSessionIDs(reason)
 	if sessionID != "" {
 		reason = strings.ReplaceAll(reason, sessionID, "[已隐藏]")
 	}
@@ -352,6 +353,7 @@ func (t task) tailViewLog(name, sessionID string) (TaskLog, error) {
 	}
 	log.Truncated = start > 0
 	log.Text = strings.ToValidUTF8(string(data), "�")
+	log.Text = worker.RedactDSHSessionIDs(log.Text)
 	if sessionID != "" {
 		log.Text = strings.ReplaceAll(log.Text, sessionID, "[已隐藏]")
 	}
@@ -387,7 +389,7 @@ func redactEvent(event any) {
 	case map[string]any:
 		for key, child := range value {
 			switch strings.ToLower(key) {
-			case "session_id", "thread_id":
+			case "session_id", "sessionid", "thread_id":
 				delete(value, key)
 			default:
 				redactEvent(child)

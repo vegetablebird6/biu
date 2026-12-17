@@ -16,7 +16,7 @@ biu 把聊天里的任务交给本机 Agent CLI。当前对话里的 Agent 是 *
 
 构建目标为 Linux amd64/arm64、macOS arm64 和 Windows amd64。CI 为这四个目标配置了原生 runner，用模拟 Worker 回归 biu，并做静态检查和打包。各目标的实际运行状态见 [GitHub Actions](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml)。真实 Codex 和 TRAE CLI 联调在 macOS arm64 上验证，其他环境可按[真实 CLI 验收步骤](TESTING.md#真实聊天检查点)检查。
 
-安装前先选好并登录本机的 Worker CLI。从[最新版本](https://github.com/vegetablebird6/biu/releases/latest)下载对应平台的安装包，解压后按[手动安装](#手动安装)操作。也可以使用 [CI 构建包](TESTING.md#打包)或从源码构建。源码构建需要 Go，macOS 还需要 C 工具链。
+安装前先选好本机的 Worker CLI 并配置凭据。从[最新版本](https://github.com/vegetablebird6/biu/releases/latest)下载对应平台的安装包，解压后按[手动安装](#手动安装)操作。也可以使用 [CI 构建包](TESTING.md#打包)或从源码构建。源码构建需要 Go，macOS 还需要 C 工具链。
 
 ### 让 Agent 安装
 
@@ -25,19 +25,20 @@ biu 把聊天里的任务交给本机 Agent CLI。当前对话里的 Agent 是 *
 ```text
 请按公开仓库 https://github.com/vegetablebird6/biu 的 README 安装 biu CLI 和 Skill。
 有对应平台的二进制包就用二进制包，否则从源码构建。保留已有配置。
-首次安装使用 profiles/codex/config.json，按所选配置使用 Worker 和模型设置。用原生只读沙箱试跑。
-先确认 Worker CLI 的本机实际可执行文件和登录状态，再用一次只读任务检查随包 README.md 中列出的构建目标。
+首次安装使用 profiles/codex/config.json，按所选配置使用 Worker 和模型设置。按 Worker 接入指南确认本机支持的执行模式。
+先确认 Worker CLI 的本机实际可执行文件和凭据，再用一次受支持的只读任务检查随包 README.md 中列出的构建目标。
 用 status 核对任务号和实测结果。缺少访问权限时报告卡点。
 ```
 
 ### 选择 Worker 配置
 
-首次安装从四份配置中任选一份。推荐 Codex 的 `config.json`，安装命令也默认选它。选用 `custom.json` 时，按账号可用的模型和思考强度调整示例值。
+首次安装可从下表选择。安装命令默认使用 Codex 的 `config.json`。使用 Codex 或 TRAE CLI 的 `custom.json` 时，按账号可用的模型和思考强度调整示例值。
 
-| Worker | 沿用本机 CLI 设置 | 显式指定模型和思考强度 |
+| Worker | 默认示例 | 自定义示例 |
 | --- | --- | --- |
-| `codex-worker` | [profiles/codex/config.json](profiles/codex/config.json) | [profiles/codex/custom.json](profiles/codex/custom.json)，`gpt-6.2-sol`，`high` |
-| `traecli-worker` | [profiles/traecli/config.json](profiles/traecli/config.json) | [profiles/traecli/custom.json](profiles/traecli/custom.json)，`deepseek-v4.1-flash-1214`，`high` |
+| `codex-worker` | [profiles/codex/config.json](profiles/codex/config.json) | [profiles/codex/custom.json](profiles/codex/custom.json)，`gpt-6.2-sol`，`medium` |
+| `traecli-worker` | [profiles/traecli/config.json](profiles/traecli/config.json) | [profiles/traecli/custom.json](profiles/traecli/custom.json)，`deepseek-v4.1-flash-1214`，`max` |
+| dsh | [profiles/dsh/config.json](profiles/dsh/config.json)，`dsh-worker`，默认 headless | [profiles/dsh/custom.json](profiles/dsh/custom.json)，`dsh-magpie-worker`，使用 `magpie` profile |
 
 ### 手动安装
 
@@ -143,20 +144,21 @@ sequenceDiagram
 
 默认配置为 `~/.biu/config.json`。设置 `BIU_HOME` 可切换任务目录，优先读取其中的配置，再回退到默认配置。设置 `BIU_CONFIG` 可明确指定配置文件。任务目录应放在业务工作区之外。
 
-`default_worker` 选择默认的 Worker 条目。四份示例均启用 `supports_resume`。只读和写任务默认沿用 CLI 的供应商、模型和思考强度，可以在 `command` 中显式指定。
+`default_worker` 选择默认的 Worker 条目。随包示例均启用 `supports_resume`。Codex 和 TRAE CLI 可在 `command` 中显式指定供应商、模型和思考强度。
 
-原生只读任务由 CLI 沙箱执行。沙箱不可用时任务报错，保持只读授权。macOS 上其他安装路径或 Worker 的系统写保护见 [Worker 接入指南](WORKERS.md#配置格式)。外部工具和扩展可能在原生沙箱之外运行，由用户和 CLI 管理其权限。
+原生只读任务依赖所配置的 CLI 执行只读权限。请使用你信任的 CLI 和包装脚本。各平台的路径要求和只读保护见 [Worker 接入指南](WORKERS.md#配置格式)。
 
 兼容的 Worker 可按配置续接，省略 `supports_resume` 或填 `false` 时每次开新会话。续接限同范围、同模式，首次独立复核开新的只读会话。
 
-- [Codex 示例](profiles/codex/config.json)使用 PATH 中的 `codex`。核对实际程序时，macOS 或 Linux 用 `command -v codex`，Windows 用 `Get-Command codex -CommandType Application`。若命中包装脚本或找不到命令，将 `command` 的第一项改为本机原生可执行文件的绝对路径。例如 Windows 可写 `"C:/Tools/codex.exe"`，使用 ChatGPT 桌面版时可填应用包里的 Codex CLI 路径。
-- [TRAE CLI 示例](profiles/traecli/config.json)使用 PATH 中的 `traecli`，或在配置中填写本机原生可执行文件路径。使用前请确认 CLI 已登录。
+- [Codex 示例](profiles/codex/config.json)使用 PATH 中的 `codex`。核对实际程序时，macOS 或 Linux 用 `command -v codex`，Windows 用 `Get-Command codex -CommandType Application`。也可以将 `command` 的第一项改为绝对路径，例如 Windows 上的 `"C:/Tools/codex.exe"`。
+- [TRAE CLI 示例](profiles/traecli/config.json)使用 PATH 中的 `traecli`。使用前请确认 CLI 已登录。
+- [dsh 示例](profiles/dsh/config.json)使用 PATH 中的 `dsh`，沿用本机 `DSH_HOME`。macOS 可使用 dsh 原生只读沙箱，Linux 和 Windows 的 dsh 仅用于写任务。默认路由和自定义供应商的配置见 [dsh headless](WORKERS.md#dsh-headless)。
 
 各平台的只读保护、模型配置和手动派工见 [Worker 接入指南](WORKERS.md)。
 
 ### 配置多个 Worker
 
-这份配置默认使用本机 Codex CLI 设置，同时为 TRAE CLI 指定模型和思考强度。已有配置时，把要用的条目合并到现有 `workers` 数组，保留其他配置。每个 `name` 必须唯一。两种版本同名，选一种加入，或给需要并存的条目改名。
+这份配置默认沿用本机 Codex 设置，为 TRAE CLI 指定模型和思考强度，并提供可选的 `dsh-magpie-worker`。使用该条目前需[配置基于 headless 的 `magpie` profile](WORKERS.md#dsh-headless)，模型由该 profile 选择。已有配置时，把要用的条目合并到现有 `workers` 数组。每个 `name` 必须唯一，同名的默认和自定义示例可选其一，或为需要并存的条目改名。
 
 ```json
 {
@@ -173,8 +175,16 @@ sequenceDiagram
       "command": [
         "traecli", "exec", "--skip-git-repo-check",
         "-m", "deepseek-v4.1-flash-1214",
-        "-c", "model_reasoning_effort=\"high\"",
+        "-c", "model_reasoning_effort=\"max\"",
         "-s", "{sandbox}", "-"
+      ]
+    },
+    {
+      "name": "dsh-magpie-worker",
+      "supports_resume": true,
+      "command": [
+        "dsh", "--profile", "magpie",
+        "--permission-mode", "{sandbox}", "--approval-policy", "never", "-"
       ]
     }
   ]

@@ -14,13 +14,32 @@ import (
 	"biu/internal/fsutil"
 )
 
-var codexSessionID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+const sessionUUIDPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+
+var sessionUUID = regexp.MustCompile(`^` + sessionUUIDPattern + `$`)
 
 func ValidSessionID(id string) bool {
-	return codexSessionID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
+	return validSessionUUID(strings.TrimPrefix(id, "session-"))
+}
+
+func validSessionUUID(id string) bool {
+	return sessionUUID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
+}
+
+func (w Definition) ValidSessionID(id string) bool {
+	if w.IsDSH() {
+		return validDSHSessionID(id)
+	}
+	return validSessionUUID(id)
 }
 
 func (w Definition) SessionFor(program string) (bool, error) {
+	if w.IsDSH() {
+		if !validDSHCommand(w.Command, "{sandbox}") {
+			return false, errors.New("DSH Worker command must use headless or --profile NAME followed by --permission-mode {sandbox} --approval-policy never -")
+		}
+		return w.SupportsResume, nil
+	}
 	if !w.SupportsResume && nativeCLIName(program) == "" {
 		return false, nil
 	}
@@ -67,9 +86,13 @@ type Turn struct {
 	ResumeID    string
 	Events      string
 	LastMessage string
+	DSH         bool
 }
 
 func (turn Turn) Command(argv []string) []string {
+	if turn.DSH {
+		return turn.dshCommand(argv)
+	}
 	cmd := make([]string, 0, len(argv)+5)
 	cmd = append(cmd, argv[:2]...)
 	for _, arg := range argv[2 : len(argv)-1] {
@@ -84,7 +107,7 @@ func (turn Turn) Command(argv []string) []string {
 	return append(cmd, "-")
 }
 
-type codexUsage struct {
+type tokenUsage struct {
 	InputTokens           uint64 `json:"input_tokens"`
 	CachedInputTokens     uint64 `json:"cached_input_tokens"`
 	CacheWriteInputTokens uint64 `json:"cache_write_input_tokens"`
@@ -95,12 +118,15 @@ type codexUsage struct {
 type codexEvent struct {
 	Type     string          `json:"type"`
 	ThreadID string          `json:"thread_id"`
-	Usage    *codexUsage     `json:"usage"`
+	Usage    *tokenUsage     `json:"usage"`
 	Message  string          `json:"message"`
 	Error    json.RawMessage `json:"error"`
 }
 
 func (turn Turn) Collect(exited bool, stdoutPath string, record map[string]any) ([]byte, string, error) {
+	if turn.DSH {
+		return turn.collectDSH(exited, stdoutPath, record)
+	}
 	threadID, usage, providerErr, turnErr, sessionErr := readCodexEvents(turn.Events)
 	if usage != nil {
 		record["usage"] = usage
@@ -134,7 +160,7 @@ func (turn Turn) Collect(exited bool, stdoutPath string, record map[string]any) 
 	return raw, threadID, err
 }
 
-func readCodexEvents(path string) (id string, usage *codexUsage, providerErr, turnErr, sessionErr error) {
+func readCodexEvents(path string) (id string, usage *tokenUsage, providerErr, turnErr, sessionErr error) {
 	stream, err := os.Open(path)
 	if err != nil {
 		return "", nil, nil, nil, err
@@ -148,7 +174,7 @@ func readCodexEvents(path string) (id string, usage *codexUsage, providerErr, tu
 			switch event.Type {
 			case "thread.started":
 				switch {
-				case !ValidSessionID(event.ThreadID):
+				case !validSessionUUID(event.ThreadID):
 					sessionErr = errors.New("Codex reported an invalid thread.started UUID")
 				case id != "" && !strings.EqualFold(id, event.ThreadID):
 					sessionErr = errors.New("Codex reported conflicting thread.started UUIDs")

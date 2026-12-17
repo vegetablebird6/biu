@@ -27,6 +27,7 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	writeTestFile(filepath.Join(install, ".git"), "gitdir: unrelated")
 	codexHome := filepath.Join(install, "codex-home")
 	traeHome := filepath.Join(install, "trae-home")
 	t.Setenv("CODEX_HOME", codexHome)
@@ -62,7 +63,7 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 				session = &Turn{ResumeID: "381b8467-e63d-443d-b0af-faf021f75915", LastMessage: filepath.Join(scratch, "last-message")}
 			}
 			argv := []string{program, "exec", "-s", "read-only", "-"}
-			plan, err := ProtectReadOnly(argv, []string{repo}, scratch, session)
+			plan, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, session)
 			if err != nil || plan.Guard != tc.guard || plan.Argv[0] != program {
 				t.Fatalf("unexpected launch plan: %+v, %v", plan, err)
 			}
@@ -90,7 +91,7 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 					t.Errorf("launch plan lacks %s: %v", want, plan.Argv)
 				}
 				argv = []string{program, "exec", "-s", "read-only", "-c", windowsUnelevated, "-"}
-				explicit, err := ProtectReadOnly(argv, []string{repo}, scratch, session)
+				explicit, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, session)
 				if err != nil || !slices.Contains(explicit.Argv, windowsUnelevated) || slices.Contains(explicit.Argv, windowsMXC) {
 					t.Errorf("explicit native Windows sandbox was lost: %+v, %v", explicit, err)
 				}
@@ -109,12 +110,12 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 	codex := filepath.Join(install, "codex"+suffix)
 	argv := []string{codex, "exec", "-s", "read-only", "-"}
 	t.Setenv("CODEX_HOME", filepath.Join(repo, "state"))
-	if _, err := ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "CODEX_HOME") {
+	if _, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "CODEX_HOME") {
 		t.Fatalf("repository state directory should be rejected: %v", err)
 	}
 	argv[0] = filepath.Join(install, "traecli"+suffix)
 	t.Setenv("TRAECLI_HOME", filepath.Join(repo, "state"))
-	if _, err := ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "TRAECLI_HOME") {
+	if _, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "TRAECLI_HOME") {
 		t.Fatalf("repository TRAE state directory should be rejected: %v", err)
 	}
 	local := filepath.Join(repo, "codex"+suffix)
@@ -122,14 +123,14 @@ func TestPortableReadOnlyPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv[0] = local
-	if _, err := ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "worker executable") {
+	if _, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "worker executable") {
 		t.Fatalf("repository executable should be rejected: %v", err)
 	}
 	if err := os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	argv[0] = codex
-	if _, err := ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "native CLI executable") {
+	if _, err := (Definition{}).ProtectReadOnly(argv, []string{repo}, scratch, nil); err == nil || !strings.Contains(err.Error(), "native CLI executable") {
 		t.Fatalf("script posing as native CLI should be rejected: %v", err)
 	}
 }

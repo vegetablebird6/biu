@@ -1,0 +1,19 @@
+{
+  "default_worker": "dsh-magpie-worker",
+  "workers": [
+    {
+      "name": "dsh-magpie-worker",
+      "supports_resume": true,
+      "command": [
+        "dsh",
+        "--profile",
+        "magpie",
+        "--permission-mode",
+        "{sandbox}",
+        "--approval-policy",
+        "never",
+        "-"
+      ]
+    }
+  ]
+}

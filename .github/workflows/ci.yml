@@ -51,13 +51,14 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             binary=biu.exe
           fi
-          mkdir -p package/skills/biu package/profiles/{codex,traecli}
+          mkdir -p package/skills/biu package/profiles/{codex,traecli,dsh}
           go build -trimpath -o "package/$binary" .
           "package/$binary" --help
           cp README.md DESIGN.md WORKERS.md TESTING.md router-rules.md package/
           cp skills/biu/SKILL.md package/skills/biu/
           cp profiles/codex/config.json profiles/codex/custom.json package/profiles/codex/
           cp profiles/traecli/config.json profiles/traecli/custom.json package/profiles/traecli/
+          cp profiles/dsh/config.json profiles/dsh/custom.json package/profiles/dsh/
       - name: Compress Unix package
         if: runner.os != 'Windows'
         run: tar -C package -czf "${BIU_PACKAGE}.tar.gz" .
