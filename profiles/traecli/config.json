@@ -3,13 +3,11 @@
   "workers": [
     {
       "name": "traecli-worker",
+      "supports_resume": true,
       "command": [
         "traecli",
         "exec",
-        "--ephemeral",
         "--skip-git-repo-check",
-        "-m",
-        "deepseek-v4.1-flash-1214",
         "-s",
         "{sandbox}",
         "-"

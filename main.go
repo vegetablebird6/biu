@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -21,12 +20,15 @@ func main() {
 	}
 }
 
-const usage = "biu [--wait] run (--readonly|--write) [--resume task-ID] | status/stop/delete task-ID"
+const usage = "biu [--wait] run (--readonly|--write) [--resume task-ID] | [--wait] reopen task-ID ROUND [--fresh] | complete task-ID ROUND | status/stop/delete task-ID"
 
 func run(args []string) error {
 	if len(args) == 1 && args[0] == "--help" {
 		fmt.Println(usage)
 		return nil
+	}
+	if len(args) > 0 && args[0] == "__role" {
+		return runRoleHelper(args[1:])
 	}
 	home, err := dataHome()
 	if err != nil {
@@ -40,7 +42,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return runWorker(t, home, os.NewFile(3, "startup pipe"))
+		return runWorker(t, home, workerStartupPipe())
 	}
 	wait := len(args) > 0 && args[0] == "--wait"
 	if wait {
@@ -81,7 +83,33 @@ func run(args []string) error {
 		}
 		fmt.Println(t.id())
 		if wait {
-			return t.waitForDispatch()
+			return t.waitForDispatch(1)
+		}
+		return nil
+	}
+	if args[0] == "complete" || args[0] == "reopen" {
+		fresh := args[0] == "reopen" && len(args) == 4 && args[3] == "--fresh"
+		if len(args) != 3 && !fresh || wait && args[0] == "complete" {
+			return errors.New(usage)
+		}
+		round, err := parseRound(args[2])
+		if err != nil {
+			return err
+		}
+		if args[0] == "complete" {
+			if err := completeTask(home, args[1], round); err != nil {
+				return err
+			}
+			fmt.Println("completed")
+			return nil
+		}
+		t, err := reopenTask(home, args[1], round, fresh, os.Stdin)
+		if err != nil {
+			return err
+		}
+		fmt.Println(t.id())
+		if wait {
+			return t.waitForDispatch(round + 1)
 		}
 		return nil
 	}
@@ -146,7 +174,7 @@ func canonicalPath(path string) (string, error) {
 		out, err := cmd.Output()
 		return strings.TrimSuffix(string(out), "\n"), err
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) || path == filepath.Dir(path) {
 		return resolved, err
 	}
 	parent, err := canonicalPath(filepath.Dir(path))
@@ -154,6 +182,15 @@ func canonicalPath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+// Windows path spellings that differ only in case are treated as conflicting.
+// Authorization checks compare canonical paths directly.
+func samePath(first, second string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(first, second)
+	}
+	return first == second
 }
 
 func taskPath(home, id string) (task, error) {
@@ -193,20 +230,19 @@ func readRequest(in io.Reader) (request, error) {
 }
 
 func loadConfig(home string) (config, error) {
-	var cfg config
 	path := os.Getenv("BIU_CONFIG")
 	explicit := path != ""
 	if !explicit {
 		path = filepath.Join(home, "config.json")
 	}
-	err := readJSON(path, &cfg)
+	cfg, err := readUserConfig(path)
 	if !explicit && errors.Is(err, os.ErrNotExist) {
 		defaultHome, e := defaultDataHome()
 		if e != nil {
 			return cfg, e
 		}
-		if defaultHome != home {
-			err = readJSON(filepath.Join(defaultHome, "config.json"), &cfg)
+		if !samePath(defaultHome, home) {
+			cfg, err = readUserConfig(filepath.Join(defaultHome, "config.json"))
 		}
 	}
 	if err == nil && (cfg.TimeoutSeconds < 0 || cfg.TimeoutSeconds > 7*24*3600) {
@@ -215,13 +251,49 @@ func loadConfig(home string) (config, error) {
 	return cfg, err
 }
 
+func readUserConfig(path string) (config, error) {
+	var cfg config
+	file, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer file.Close()
+	dec := json.NewDecoder(file)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		switch err.Error() {
+		case `json: unknown field "session"`, `json: unknown field "write_session"`, `json: unknown field "resume"`:
+			return cfg, fmt.Errorf("read %s: %w; remove session, write_session, or resume from the configuration. Set supports_resume to true only for a compatible Worker command", path, err)
+		}
+		return cfg, fmt.Errorf("read %s: %w", path, err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return cfg, fmt.Errorf("read %s: expected exactly one JSON object", path)
+	}
+	return cfg, nil
+}
+
 func resolveCommand(argv []string, project string) ([]string, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return nil, errors.New("worker command is missing in config")
 	}
 	argv = append([]string(nil), argv...)
 	program := argv[0]
-	if strings.ContainsRune(program, os.PathSeparator) && !filepath.IsAbs(program) {
+	if runtime.GOOS == "windows" {
+		if filepath.VolumeName(program) != "" && !filepath.IsAbs(program) {
+			return nil, fmt.Errorf("Windows worker command must not use a drive-relative path: %s", program)
+		}
+		switch strings.ToLower(filepath.Ext(program)) {
+		case ".exe":
+		case ".cmd", ".bat":
+			return nil, fmt.Errorf("Windows worker command requires a native .exe: %s", program)
+		default:
+			program += ".exe"
+		}
+	}
+	hasSeparator := strings.ContainsRune(program, os.PathSeparator) || runtime.GOOS == "windows" && strings.ContainsRune(program, '/')
+	if hasSeparator && !filepath.IsAbs(program) {
 		program = filepath.Join(project, program)
 	}
 	path, err := exec.LookPath(program)
@@ -233,6 +305,9 @@ func resolveCommand(argv []string, project string) ([]string, error) {
 		return nil, err
 	}
 	argv[0], err = canonicalPath(path)
+	if err == nil && runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(argv[0]), ".exe") {
+		return nil, fmt.Errorf("Windows worker command requires a native .exe: %s", argv[0])
+	}
 	return argv, err
 }
 
@@ -266,7 +341,7 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 	}
 	defer gate.Close()
 
-	s := state{Status: "running", Mode: mode, WorkDir: r.Repositories[0], Repositories: r.Repositories, ResumeFrom: source}
+	s := state{Round: 1, Status: "running", Mode: mode, WorkDir: r.Repositories[0], Repositories: r.Repositories, ResumeFrom: source}
 	cfg, err := loadConfig(home)
 	if err != nil {
 		return "", err
@@ -279,19 +354,24 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 			return "", err
 		}
 		r.Worker = prior.Worker
+		s.ResumeRound = prior.round()
 	}
 	cfg, s.Worker, err = cfg.forTask(r.Worker)
 	if err != nil {
 		return "", err
 	}
-	cmd := cfg.Workers[0].commandFor(mode)
+	selected := cfg.Workers[0]
+	cmd := selected.commandFor(mode)
 	// Relative command paths are anchored at the caller's directory.
 	argv, err := resolveCommand(cmd, cwd)
 	if err != nil {
 		return "", fmt.Errorf("resolve worker %q: %w", s.Worker, err)
 	}
+	if _, err := selected.sessionFor(argv[0]); err != nil {
+		return "", fmt.Errorf("worker %q: %w", s.Worker, err)
+	}
 	if previous != "" {
-		if err := checkResumeCommand(previous, cfg.Workers[0], argv[0]); err != nil {
+		if err := checkResumeCommand(previous, prior.round(), selected, argv[0]); err != nil {
 			return "", err
 		}
 	}
@@ -310,8 +390,8 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 	}()
 	t := task(dir)
 	s.TaskID, s.LogDir = t.id(), dir
-	dispatch := workerDispatch{Worker: cfg.Workers[0], Argv: argv, TimeoutSeconds: cfg.TimeoutSeconds, ResumeID: prior.SessionID}
-	h := handoff{request: r, TaskID: s.TaskID, Mode: mode, ResumeFrom: source, Instructions: workerInstructions(mode, source != "")}
+	dispatch := workerDispatch{Worker: selected, Argv: argv, TimeoutSeconds: cfg.TimeoutSeconds, ResumeID: prior.SessionID}
+	h := handoff{request: r, TaskID: s.TaskID, Round: s.Round, Mode: mode, ResumeFrom: source, ResumeRound: s.ResumeRound, Instructions: workerInstructions(mode, source != "")}
 	h.Worker = s.Worker
 	if err := writeJSON(t.path("worker.input.json"), h); err != nil {
 		return "", err
@@ -323,8 +403,8 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 		return "", err
 	}
 	recorded = true
-	if err := launch(t, home); err != nil {
-		return "", t.fail(err)
+	if err := launch(t, home, s.Round); err != nil {
+		return "", t.fail(s.Round, err)
 	}
 	return t, nil
 }
@@ -356,10 +436,14 @@ func repositoryScope(home, cwd, mode string, repositories []string) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if !info.IsDir() || seen[path] || within(home, path) || within(root, home) {
+		key := path
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if !info.IsDir() || seen[key] || within(home, path) || within(root, home) {
 			return nil, fmt.Errorf("invalid or duplicate repository %s", repo)
 		}
-		seen[path] = true
+		seen[key] = true
 		resolved = append(resolved, path)
 	}
 	if mode == modeWrite && (len(resolved) != 1 || resolved[0] != cwd) {
@@ -368,12 +452,13 @@ func repositoryScope(home, cwd, mode string, repositories []string) ([]string, e
 	return resolved, nil
 }
 
-func launch(t task, home string) error {
+func launch(t task, home string, round int) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	log, err := os.OpenFile(t.path("worker.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	logPath := t.roundDir(round).path("worker.log")
+	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
@@ -385,9 +470,7 @@ func launch(t task, home string) error {
 	defer reader.Close()
 	cmd := exec.Command(exe, "__worker", t.id())
 	cmd.Env = append(cmd.Environ(), "BIU_HOME="+home)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.ExtraFiles = []*os.File{writer}
+	configureWorkerLaunch(cmd, log, writer)
 	err = cmd.Start()
 	writer.Close()
 	if err != nil {
@@ -398,24 +481,38 @@ func launch(t task, home string) error {
 	if err != nil {
 		return err
 	}
+	return startupError(ack, fmt.Sprintf("worker exited before accepting the task; see %s", logPath))
+}
+
+func startupError(ack []byte, noAck string) error {
 	if string(ack) == "ok" {
 		return nil
 	}
 	if len(ack) > 0 {
 		return errors.New(string(ack))
 	}
-	return fmt.Errorf("worker exited before accepting the task; see %s", t.path("worker.log"))
+	return errors.New(noAck)
 }
 
 // Keep a managed terminal alive until the single dispatch finishes.
-func (t task) waitForDispatch() error {
+func (t task) waitForDispatch(round int) error {
 	for {
-		current, err := t.current()
+		current, workerAlive, err := t.inspectRound(round)
 		if err != nil {
 			return err
 		}
+		if current.round() > round {
+			current = state{}
+			if err := readJSON(t.roundStatePath(round), &current); err != nil {
+				return err
+			}
+		} else if current.round() == round && current.ended() && workerAlive {
+			// The supervisor still cleans scratch after publishing the result.
+			time.Sleep(25 * time.Millisecond)
+			continue
+		}
 		switch current.Status {
-		case "succeeded":
+		case "succeeded", "completed":
 			return nil
 		case "running":
 			time.Sleep(100 * time.Millisecond)
@@ -426,24 +523,33 @@ func (t task) waitForDispatch() error {
 }
 
 func (t task) current() (state, error) {
+	current, _, err := t.inspectRound(0)
+	return current, err
+}
+
+func (t task) inspectRound(waitRound int) (state, bool, error) {
 	var current state
-	err := t.withState(func(s *state) (bool, error) {
-		if s.Mode != "" && !s.ended() {
-			alive, err := t.workerAlive()
+	var workerAlive bool
+	err := t.withClientState(func(s *state) (bool, error) {
+		if s.Mode != "" && (!s.ended() || waitRound != 0 && s.round() == waitRound) {
+			var err error
+			workerAlive, err = t.workerAlive()
 			if err != nil {
 				return false, err
 			}
-			if !alive {
-				s.Status = "failed"
-				s.Reason = "background worker exited before finishing"
-			} else {
-				s.Status = "running"
+			if !s.ended() {
+				if !workerAlive {
+					s.Status = "failed"
+					s.Reason = "background worker exited before finishing"
+				} else {
+					s.Status = "running"
+				}
 			}
 		}
 		current = *s
 		return false, nil
 	})
-	return current, err
+	return current, workerAlive, err
 }
 
 func (t task) status() error {
@@ -451,15 +557,31 @@ func (t task) status() error {
 	if err != nil {
 		return err
 	}
+	current.Round = current.round()
 	out := json.NewEncoder(os.Stdout)
 	out.SetIndent("", "  ")
-	return out.Encode(current)
+	response := struct {
+		state
+		ResumeTask string `json:"resume_task,omitempty"`
+	}{state: current}
+	if current.TaskID == t.id() && (current.Status == "succeeded" || current.Status == "completed") && current.RolePID == 0 && validCodexSessionID(current.SessionID) {
+		if _, err := os.Lstat(t.roundDir(current.Round).path("session-successor")); errors.Is(err, os.ErrNotExist) {
+			response.ResumeTask = current.TaskID
+		}
+	}
+	return out.Encode(response)
 }
 
 func (t task) stop() error {
+	round := -1
 	for {
 		var stopped bool
-		err := t.withState(func(s *state) (bool, error) {
+		err := t.withClientState(func(s *state) (bool, error) {
+			if round == -1 {
+				round = s.round()
+			} else if s.round() != round {
+				return false, fmt.Errorf("task %s moved to round %d while stopping round %d", s.TaskID, s.round(), round)
+			}
 			if s.Status == "stopped" {
 				stopped = true
 				return false, nil

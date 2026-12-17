@@ -8,8 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
-	"syscall"
 )
 
 type task string
@@ -20,6 +21,17 @@ func (t task) path(parts ...string) string {
 
 func (t task) id() string {
 	return filepath.Base(string(t))
+}
+
+func (t task) roundDir(round int) task {
+	if round <= 1 {
+		return t
+	}
+	return task(t.path("rounds", strconv.Itoa(round)))
+}
+
+func (t task) roundStatePath(round int) string {
+	return t.path("rounds", strconv.Itoa(round), "state.json")
 }
 
 func worktreeRoot(dir string) (string, error) {
@@ -89,33 +101,40 @@ func writeAtomic(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-func lock(path string, flags int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|flags)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
 func (t task) workerAlive() (bool, error) {
-	f, err := lock(t.path("worker.lock"), syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	f, err := lock(t.path("worker.lock"), lockNonblocking)
+	if errors.Is(err, errLockBusy) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	return false, f.Close()
+}
+
+func (t task) readState() (state, error) {
+	var s state
+	if runtime.GOOS == "windows" {
+		// MoveFileEx cannot replace the state file while an internal reader has it open.
+		f, err := lock(t.path("state.lock"), 0)
+		if err != nil {
+			return s, err
+		}
+		defer f.Close()
+	}
+	err := readJSON(t.path("state.json"), &s)
+	return s, err
+}
+
+func (t task) withClientState(fn func(*state) (bool, error)) error {
+	// Do not observe a dispatch between publishing its state and launching the Worker.
+	// Windows also needs this lock to keep readers out while deleting a task directory.
+	f, err := lock(t.path("..", "..", "start.lock"), 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return t.withState(fn)
 }
 
 func (t task) withState(fn func(*state) (bool, error)) error {
@@ -153,8 +172,7 @@ func checkActiveScopes(home string, requested state) error {
 			continue
 		}
 		t := task(filepath.Join(home, "tasks", entry.Name()))
-		var s state
-		err := readJSON(t.path("state.json"), &s)
+		s, err := t.readState()
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -223,7 +241,7 @@ func scopesOverlap(first, second string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if firstRoot == secondRoot {
+	if samePath(firstRoot, secondRoot) {
 		return true, nil
 	}
 	if !within(first, second) && !within(second, first) {
@@ -240,7 +258,7 @@ func independentWorktrees(first, second string) bool {
 		if err != nil {
 			return ""
 		}
-		root, _ := canonicalPath(strings.TrimSuffix(string(out), "\n"))
+		root, _ := canonicalPath(strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r"))
 		return root
 	}
 	root := gitRoot(first)
@@ -248,5 +266,5 @@ func independentWorktrees(first, second string) bool {
 		return false
 	}
 	other := gitRoot(second)
-	return other != "" && root != other
+	return other != "" && !samePath(root, other)
 }

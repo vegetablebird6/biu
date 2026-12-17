@@ -1,0 +1,21 @@
+{
+  "default_worker": "traecli-worker",
+  "workers": [
+    {
+      "name": "traecli-worker",
+      "supports_resume": true,
+      "command": [
+        "traecli",
+        "exec",
+        "--skip-git-repo-check",
+        "-m",
+        "deepseek-v4.1-flash-1214",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "-s",
+        "{sandbox}",
+        "-"
+      ]
+    }
+  ]
+}

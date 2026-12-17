@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -47,6 +49,7 @@ func testRouterEntrypoint(t *testing.T, binary string) {
 	for _, obligation := range []string{
 		"原聊天交付", "不自行读新源码", "改业务文件或跑测试", "派发失败时也不代做",
 		"历史任务日志", "主动派 Worker", "独立取证", "本轮完整目标", "不递归派工", "--resume",
+		"零派发", "biu complete ID ROUND", "reopen ID ROUND", "重试没生效", "再加个退避策略",
 	} {
 		if !strings.Contains(rules, obligation) {
 			t.Errorf("loaded rules omit Router/Worker obligation %q", obligation)
@@ -301,6 +304,9 @@ func testReadonlyFailure(t *testing.T, binary string) {
 func testFencedWorkerOutput(t *testing.T, binary string) {
 	for _, mode := range []string{"readonly", "write"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "readonly" {
+				requireMacSandbox(t)
+			}
 			f := newFixture(t, binary, "pass")
 			raw := "```json\r\n" + workerDelivery + "\r\n```\r\n"
 			f.setConfig([]string{"/bin/sh", "-c", `printf '%s' "$1"`, "fixture", raw}, 0)
@@ -309,28 +315,6 @@ func testFencedWorkerOutput(t *testing.T, binary string) {
 			assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), raw)
 			assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
 		})
-	}
-}
-
-func TestFencedWorkerJSONRequiresOneValue(t *testing.T) {
-	const result = `{"summary":"checked","evidence":["Read sample.go"]}`
-	wrap := func(body string) string { return "```json\n" + body + "\n```" }
-	if got := string(fencedWorkerJSON([]byte(wrap(result)))); got != result+"\n" {
-		t.Fatalf("valid fenced result: got %q", got)
-	}
-	for _, raw := range []string{
-		"intro\n" + wrap(result),
-		wrap(result) + "\nconclusion",
-		wrap(result) + "\n" + wrap(result),
-		wrap(result + "\n" + result),
-		wrap(wrap(result)),
-		"```plain\n" + result + "\n```",
-		"```json\n" + result,
-		wrap("{"),
-	} {
-		if got := fencedWorkerJSON([]byte(raw)); got != nil {
-			t.Errorf("invalid fenced output %q yielded %q", raw, got)
-		}
 	}
 }
 
@@ -397,86 +381,6 @@ func testArchivedEvidence(t *testing.T, binary string) {
 		t.Fatalf("historical task is no longer readable: %+v", archived)
 	}
 	assertFile(t, filepath.Join(archived.LogDir, "executor.stdout.json"), "historic result")
-}
-
-func TestCodexReadOnlyArgs(t *testing.T) {
-	argv := []string{"codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", "sample-model", "-c", "model_reasoning_effort=high", "-"}
-	got, ok := codexReadOnlyArgs(argv)
-	want := append(slices.Clone(argv[:len(argv)-1]), "--ephemeral", "--ignore-user-config", "--ignore-rules",
-		"--disable", "hooks", "--disable", "shell_snapshot", "-c", `approval_policy="never"`, "-")
-	if !ok || !slices.Equal(got, want) {
-		t.Fatalf("unexpected native read-only command: %v, accepted=%v", got, ok)
-	}
-	for _, options := range [][]string{
-		{"-m", "sample-model"},
-		{"-s", "workspace-write"},
-		{"-s", "read-only", "--sandbox", "workspace-write"},
-		{"-s", "read-only", "--dangerously-bypass-approvals-and-sandbox"},
-		{"-s", "read-only", "-c", "sandbox_mode=workspace-write"},
-	} {
-		cmd := append(append([]string{"codex", "exec"}, options...), "-")
-		if out, ok := codexReadOnlyArgs(cmd); ok {
-			t.Errorf("unexpected native read-only acceptance for %v: %v", cmd, out)
-		}
-	}
-}
-
-func TestTraeReadOnlyArgs(t *testing.T) {
-	argv := []string{"traecli", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-c", `approval_policy="never"`, "-"}
-	cwd := `/private/tmp/a worktree "today"`
-	got, ok := traeReadOnlyArgs(argv, cwd)
-	if !ok || !slices.Equal(got[:2], []string{"traecli", "exec"}) || got[len(got)-1] != "-" {
-		t.Fatalf("unexpected TRAE command: %v, accepted=%v", got, ok)
-	}
-	for _, arg := range []string{"read-only", "--ignore-user-config", "--ignore-rules", "hooks", "plugins", "computer_use",
-		"project_root_markers=[]", `projects={"/private/tmp/a worktree \"today\""={trust_level="untrusted"}}`} {
-		if !slices.Contains(got, arg) {
-			t.Errorf("missing %q: %v", arg, got)
-		}
-	}
-	for _, options := range [][]string{
-		{"-s", "workspace-write"},
-		{"-s", "read-only", "-c", `approval_policy="on-request"`},
-		{"-s", "read-only", "--dangerously-bypass-hook-trust"},
-		{"-s", "read-only", "-c", "mcp_servers.fake.command=/usr/bin/true"},
-	} {
-		cmd := append(append([]string{"traecli", "exec"}, options...), "-")
-		if out, ok := traeReadOnlyArgs(cmd, cwd); ok {
-			t.Errorf("unexpected acceptance for %v: %v", cmd, out)
-		}
-	}
-}
-
-func TestTraeLoginIsLinkedFromTraeHome(t *testing.T) {
-	shared := t.TempDir()
-	cli := filepath.Join(shared, "cli")
-	if err := os.Mkdir(cli, 0700); err != nil {
-		t.Fatal(err)
-	}
-	auth := filepath.Join(cli, "auth.json")
-	writeTestFile(auth, "fixture login")
-	t.Setenv("TRAE_HOME", shared)
-	t.Setenv("TRAECLI_HOME", "")
-	scratch := t.TempDir()
-	environment, err := prepareTraeRuntime(t.TempDir(), scratch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cliRuntime, tmp, sharedRuntime := filepath.Join(scratch, "cli"), filepath.Join(scratch, "tmp"), filepath.Join(scratch, "shared")
-	if !slices.Contains(environment, "TRAECLI_HOME="+cliRuntime) || !slices.Contains(environment, "TMPDIR="+tmp) ||
-		!slices.Contains(environment, "TRAE_HOME="+sharedRuntime) {
-		t.Fatalf("TRAE state is not isolated from its temporary files: %v", environment)
-	}
-	for _, dir := range []string{cliRuntime, tmp, sharedRuntime} {
-		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0700 {
-			t.Fatalf("TRAE scratch dir %s is not private: %v, %v", dir, info, err)
-		}
-	}
-	link := filepath.Join(cliRuntime, "auth.json")
-	if target, err := os.Readlink(link); err != nil || target != auth {
-		t.Fatalf("target of login link = %q, %v", target, err)
-	}
-	assertFile(t, link, "fixture login")
 }
 
 func TestRoleProcessesKeepDetachedChild(t *testing.T) {

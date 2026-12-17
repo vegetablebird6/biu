@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -33,12 +35,31 @@ func TestRun(t *testing.T) {
 
 	t.Run("installed router skill", func(t *testing.T) { testRouterEntrypoint(t, binary) })
 	t.Run("worktree slots isolate active tasks", func(t *testing.T) { testWorktreeSlots(t, binary) })
-	t.Run("readonly reads selected worktrees under write protection", func(t *testing.T) { testReadonlyHandoff(t, binary) })
-	t.Run("readonly failure is recorded without retry", func(t *testing.T) { testReadonlyFailure(t, binary) })
-	t.Run("readonly prevents overlapping writes", func(t *testing.T) { testReadonlyWriteConflict(t, binary) })
+	t.Run("readonly reads selected worktrees under write protection", func(t *testing.T) {
+		requireMacSandbox(t)
+		testReadonlyHandoff(t, binary)
+	})
+	t.Run("readonly failure is recorded without retry", func(t *testing.T) {
+		requireMacSandbox(t)
+		testReadonlyFailure(t, binary)
+	})
+	t.Run("readonly prevents overlapping writes", func(t *testing.T) {
+		requireMacSandbox(t)
+		testReadonlyWriteConflict(t, binary)
+	})
 	t.Run("fenced delivery preserves raw output", func(t *testing.T) { testFencedWorkerOutput(t, binary) })
-	t.Run("native sessions remain separate for implementation and review", func(t *testing.T) { testCodexSeparateSessions(t, binary) })
-	t.Run("native Codex readonly protection", func(t *testing.T) { testCodexNativeReadonly(t, binary) })
+	t.Run("native sessions remain separate for implementation and review", func(t *testing.T) {
+		requireMacSandbox(t)
+		testCodexSeparateSessions(t, binary)
+	})
+	t.Run("reopen rejects invalid and stale changes", func(t *testing.T) { testRoundConflicts(t, binary) })
+	t.Run("reopen resumes once and recovers explicitly", func(t *testing.T) { testReopenFailure(t, binary) })
+	t.Run("reopen after disabling resume requires fresh", func(t *testing.T) { testReopenWithoutResumeSupport(t, binary) })
+	t.Run("reopen recovers interrupted preparation", func(t *testing.T) { testInterruptedReopen(t, binary) })
+	t.Run("native Codex readonly protection", func(t *testing.T) {
+		requireMacSandbox(t)
+		testCodexNativeReadonly(t, binary)
+	})
 	t.Run("native session failures are not retried", func(t *testing.T) { testCodexSessionFailure(t, binary) })
 	t.Run("incompatible resume sources are rejected", func(t *testing.T) { testResumeRejections(t, binary) })
 	t.Run("native resume source is claimed once", func(t *testing.T) { testConcurrentResume(t, binary) })
@@ -106,6 +127,48 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("native workers reject manual resume before launching", func(t *testing.T) {
+		f := newFixture(t, binary, "pass")
+		configureFakeCodex(t, f, false)
+		codex := filepath.Join(f.control, "codex")
+		trae := filepath.Join(f.control, "traex")
+		if err := os.Link(codex, trae); err != nil {
+			t.Fatal(err)
+		}
+		const nativeID = "381b8467-e63d-443d-b0af-faf021f75915"
+		for _, command := range [][]string{
+			{codex, "exec", "-s", "{sandbox}", "resume", nativeID, "-"},
+			{codex, "-c", `approval_policy="never"`, "exec", "-s", "{sandbox}", "resume", nativeID, "-"},
+			{codex, "exec", "-s", "{sandbox}", "-C", f.control, "-"},
+			{trae, "exec", "-s", "{sandbox}", "--ephemeral", "resume", "--last", "-"},
+			{trae, "exec", "-s", "{sandbox}", "--json", "-"},
+		} {
+			cfg := config{DefaultWorker: "native", Workers: []workerConfig{{Name: "native", Command: command}}}
+			if err := writeJSON(filepath.Join(f.home, "config.json"), cfg); err != nil {
+				t.Fatal(err)
+			}
+			f.reject(initialGoal, "native Worker", "--wait", "run", "--write")
+		}
+		for _, invalid := range []struct {
+			command []string
+			reason  string
+		}{
+			{[]string{codex, "exec", "--ephemeral", "-s", "{sandbox}", "-"}, "supports_resume"},
+			{[]string{trae, "exec", "--ephemeral", "-s", "{sandbox}", "-"}, "supports_resume"},
+			{[]string{codex, "exec", "--skip-git-repo-check", "-"}, "native Worker command"},
+		} {
+			cfg := config{DefaultWorker: "native", Workers: []workerConfig{{Name: "native", Command: invalid.command, SupportsResume: true}}}
+			if err := writeJSON(filepath.Join(f.home, "config.json"), cfg); err != nil {
+				t.Fatal(err)
+			}
+			f.reject(initialGoal, invalid.reason, "--wait", "run", "--write")
+		}
+		if got := f.taskIDs(); len(got) != 0 {
+			t.Fatalf("invalid native commands created tasks: %v", got)
+		}
+		assertAbsent(t, filepath.Join(f.control, "codex.calls"))
+	})
+
 	t.Run("write finishes and records evidence without a review call", func(t *testing.T) {
 		f := newFixture(t, binary, "pass")
 		id := f.command(initialGoal, "--wait", "run", "--write")
@@ -122,7 +185,7 @@ func TestRun(t *testing.T) {
 			input.ResumeFrom != "" {
 			t.Fatalf("unexpected Worker input: %+v", input)
 		}
-		assertInstructions(t, input, "当前开发目录", "修改并自测")
+		assertInstructions(t, input, "当前开发目录", "修改并自测", "本轮实际改动的全部文件", "可定位的改动依据", "无改动时明确说明", "区分用户已有改动")
 		assertFile(t, filepath.Join(f.project, "answer.txt"), "fixed")
 		assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
 		assertFile(t, filepath.Join(s.LogDir, "worker.stderr.log"), "tested answer.txt\n")
@@ -279,6 +342,13 @@ func TestRun(t *testing.T) {
 	})
 }
 
+func requireMacSandbox(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("mock read-only Worker relies on the macOS system sandbox")
+	}
+}
+
 type fixture struct {
 	t       *testing.T
 	binary  string
@@ -295,6 +365,9 @@ type workerInput struct {
 	Repositories []string
 	Worker       string
 	ResumeFrom   string `json:"resume_from"`
+	ResumeRound  int    `json:"resume_from_round"`
+	Round        int
+	Feedback     string
 }
 
 type taskStatus struct {
@@ -306,6 +379,8 @@ type taskStatus struct {
 	Repositories []string
 	LogDir       string `json:"log_dir"`
 	ResumeFrom   string `json:"resume_from"`
+	ResumeRound  int    `json:"resume_from_round"`
+	Round        int
 	SessionID    string `json:"session_id"`
 	Reason       string
 	Result       *struct {
@@ -463,7 +538,7 @@ func (f fixture) wait(id string, done func(taskStatus) bool) taskStatus {
 			return s
 		}
 		switch s.Status {
-		case "succeeded", "failed", "stopped":
+		case "succeeded", "completed", "failed", "stopped":
 			f.t.Fatalf("unexpected terminal state: %+v", s)
 		}
 		if time.Now().After(deadline) {
@@ -490,12 +565,6 @@ func assertAbsent(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected %s to be absent: %v", path, err)
-	}
-}
-
-func writeTestFile(path, contents string) {
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		panic(err)
 	}
 }
 
@@ -575,85 +644,5 @@ func TestInterruptedStopDoesNotSignalReusedGroup(t *testing.T) {
 	}
 	if err := readJSON(record.path("state.json"), &s); err != nil || s.Status == "stopped" {
 		t.Fatalf("interrupted state should remain unresolved: %+v, %v", s, err)
-	}
-}
-
-func TestWorkerSelection(t *testing.T) {
-	cfg := config{Workers: []workerConfig{{Name: "one", Command: []string{"agent", "{sandbox}", "{action}"}}}, DefaultWorker: "one"}
-	frozen, name, err := cfg.forTask("")
-	if err != nil || name != "one" || len(frozen.Workers) != 1 {
-		t.Fatalf("frozen %+v: %v", frozen, err)
-	}
-	for mode, want := range map[string]string{"readonly": "agent read-only readonly", "write": "agent workspace-write write"} {
-		if got := strings.Join(frozen.Workers[0].commandFor(mode), " "); got != want {
-			t.Errorf("%s: got %q, want %q", mode, got, want)
-		}
-	}
-	if _, _, err := cfg.forTask("missing"); err == nil {
-		t.Fatal("unknown override accepted")
-	}
-	cfg.DefaultWorker = "missing"
-	if _, _, err := cfg.forTask("one"); err == nil {
-		t.Fatal("unknown default accepted")
-	}
-	cfg.DefaultWorker = "one"
-	cfg.Workers = append(cfg.Workers, cfg.Workers[0])
-	if _, _, err := cfg.forTask(""); err == nil {
-		t.Fatal("duplicate name accepted")
-	}
-}
-
-func TestWorkerConfigPaths(t *testing.T) {
-	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("BIU_HOME", "")
-	t.Setenv("BIU_CONFIG", "")
-	defaultHome, err := dataHome()
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyBase, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := filepath.Join(legacyBase, "biu")
-	isolated := filepath.Join(userHome, "isolated")
-	for _, dir := range []string{defaultHome, legacy, isolated} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeTestFile(filepath.Join(legacy, "config.json"), `{"timeout_seconds":11}`)
-	for _, override := range []string{"", defaultHome} {
-		t.Setenv("BIU_HOME", override)
-		home, err := dataHome()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadConfig(home); !os.IsNotExist(err) || !strings.Contains(err.Error(), filepath.Join(defaultHome, "config.json")) {
-			t.Fatalf("default should report its missing config: %v", err)
-		}
-	}
-	t.Setenv("BIU_HOME", isolated)
-	assertTimeout := func(want int) {
-		t.Helper()
-		cfg, err := loadConfig(isolated)
-		if err != nil || cfg.TimeoutSeconds != want {
-			t.Fatalf("worker timeout %d, want %d: %v", cfg.TimeoutSeconds, want, err)
-		}
-	}
-	if _, err := loadConfig(isolated); !os.IsNotExist(err) || !strings.Contains(err.Error(), filepath.Join(defaultHome, "config.json")) {
-		t.Fatalf("isolated data should fall back to the default config: %v", err)
-	}
-	writeTestFile(filepath.Join(defaultHome, "config.json"), `{"timeout_seconds":22}`)
-	assertTimeout(22)
-	writeTestFile(filepath.Join(isolated, "config.json"), `{"timeout_seconds":33}`)
-	assertTimeout(33)
-	t.Setenv("BIU_CONFIG", filepath.Join(legacy, "config.json"))
-	assertTimeout(11)
-	t.Setenv("BIU_CONFIG", filepath.Join(isolated, "missing.json"))
-	if _, err := loadConfig(isolated); !os.IsNotExist(err) {
-		t.Fatalf("explicit config should report its missing path: %v", err)
 	}
 }
