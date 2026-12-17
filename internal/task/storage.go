@@ -75,7 +75,11 @@ func activeTaskID(path string) (string, error) {
 }
 
 func (t task) workerAlive() (bool, error) {
-	f, err := lock(t.path("worker.lock"), lockNonblocking)
+	return t.probeWorker(lock)
+}
+
+func (t task) probeWorker(acquire func(string, int) (*fileLock, error)) (bool, error) {
+	f, err := acquire(t.path("worker.lock"), lockNonblocking)
 	if errors.Is(err, errLockBusy) {
 		return true, nil
 	}

@@ -9,6 +9,8 @@ go vet ./...
 
 `go test -count=1 -run '^TestPortableCLI$' -v ./integration` 可单独在 Windows PowerShell、Linux 或 macOS 运行跨平台用例。该用例在临时目录构建并调用真实 biu 可执行文件，用 Go 程序模拟 Worker，检查规则前缀、UTF-8 请求、任务状态、写入、日志、续接策略、进程树停止、超时和删除。Windows 用例实际执行 PowerShell 前缀。原有 POSIX 回归在 macOS 和 Linux 运行，依赖 macOS 系统沙箱的模拟只读用例在 macOS 运行。真实 Worker CLI 的启动、权限和续接，以及 Router 的自然语言判断，用下文的手动场景核对。
 
+`go test -count=1 -run 'TestTaskView|TestWeb|TestAPIBoundary|TestValidOrigin' ./internal/task ./internal/webapi` 检查看板的任务查询、历史日志、内嵌静态资源白名单、同源访问和开发联调 CORS。
+
 ## 自动回归检查点
 
 | 场景 | 预期结果 |
@@ -23,6 +25,8 @@ go vet ./...
 | 任务清理 | 运行中或进程退出尚未确认时拒绝删除。已结束任务可清理，保留业务工作区和其他任务。 |
 
 ## 打包
+
+在同级 `biu-web` 仓库运行 `npm run build` 可刷新看板快照并构建。将 `dist/` 里的 `biu`（Windows 为 `biu.exe`）单独复制到空目录，使用指向临时目录的 `BIU_HOME` 运行 `./biu web --no-open`（Windows PowerShell 为 `.\biu.exe web --no-open`）。确认浏览器未自动打开，再手动打开输出的完整地址，核对页面和任务列表。准备测试任务后核对详情、日志和清理结果。停止后去掉 `--no-open` 再启动，核对默认浏览器能打开页面。同样可用单独运行 `go build .` 生成的可执行文件验证。
 
 [Test and package biu](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml) 为 Linux amd64/arm64、macOS arm64 和 Windows amd64 配置原生 runner。工作流运行自动回归和静态检查，各目标通过后保存对应的 Artifacts。下载并解压内层安装包，Windows 使用 `biu-windows-amd64.zip`，Linux 和 macOS 使用对应架构的 `biu-*.tar.gz`。
 

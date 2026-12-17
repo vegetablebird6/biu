@@ -6,13 +6,44 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"biu/internal/fsutil"
 )
 
+var (
+	ErrInvalidTaskDeletion = errors.New("invalid task deletion")
+	ErrTaskDeleteConflict  = errors.New("task is no longer eligible for deletion")
+)
+
+type TaskDeletion struct {
+	Round     int
+	Status    string
+	UpdatedAt time.Time
+}
+
+func (v TaskView) Delete(id string, expected TaskDeletion) error {
+	if expected.Round < 0 || expected.UpdatedAt.IsZero() {
+		return ErrInvalidTaskDeletion
+	}
+	switch expected.Status {
+	case "completed", "failed", "stopped", "blocked", "running", "stopping", "succeeded":
+	default:
+		return ErrInvalidTaskDeletion
+	}
+	return deleteTaskChecked(v.home, id, &expected)
+}
+
 func deleteTask(home, id string) error {
+	return deleteTaskChecked(home, id, nil)
+}
+
+func deleteTaskChecked(home, id string, expected *TaskDeletion) error {
 	t, err := taskPath(home, id)
 	if err != nil {
+		if expected != nil {
+			return ErrInvalidTaskDeletion
+		}
 		return err
 	}
 	gate, err := lock(filepath.Join(home, "start.lock"), 0)
@@ -26,6 +57,12 @@ func deleteTask(home, id string) error {
 	}
 	removed := filepath.Join(root, ".delete-"+id)
 	if err := physicalDirectory(removed); err == nil {
+		if expected != nil {
+			if _, err := os.Lstat(string(t)); errors.Is(err, os.ErrNotExist) {
+				return os.ErrNotExist
+			}
+			return ErrTaskDeleteConflict
+		}
 		if _, err := os.Lstat(string(t)); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("cannot resume deletion: task path %s still exists or cannot be checked", t)
 		}
@@ -36,31 +73,7 @@ func deleteTask(home, id string) error {
 	if err := t.checkDirectory(); err != nil {
 		return err
 	}
-	err = t.withState(func(s *state) (bool, error) {
-		worker, err := t.lockExitedWorker(s)
-		if err != nil {
-			return false, err
-		}
-		defer worker.Close()
-		if s.Mode == "" {
-			var legacy struct {
-				ProjectRoot string `json:"project_root"`
-			}
-			if err := fsutil.ReadJSON(t.path("state.json"), &legacy); err != nil {
-				return false, err
-			}
-			if legacy.ProjectRoot != "" {
-				if err := unlinkActive(projectActivePath(home, legacy.ProjectRoot), id); err != nil {
-					return false, err
-				}
-			}
-		}
-		// Leave a retryable directory if removing any of the logs fails.
-		if runtime.GOOS == "windows" {
-			return false, nil
-		}
-		return false, os.Rename(string(t), removed)
-	})
+	err = t.prepareDelete(home, removed, expected)
 	if err == nil && runtime.GOOS == "windows" {
 		// With start.lock held, status/stop/start cannot reopen the directory locks.
 		err = os.Rename(string(t), removed)
@@ -71,17 +84,86 @@ func deleteTask(home, id string) error {
 	return purgeTask(removed, id)
 }
 
+func (t task) prepareDelete(home, removed string, expected *TaskDeletion) error {
+	gate, err := lock(t.path("state.lock"), 0)
+	if err != nil {
+		return err
+	}
+	defer gate.Close()
+	path := t.path("state.json")
+	read := func(dest any) (time.Time, error) {
+		if expected != nil {
+			return viewReadJSON(path, dest)
+		}
+		return time.Time{}, fsutil.ReadJSON(path, dest)
+	}
+	var s state
+	updated, err := read(&s)
+	if err != nil {
+		return err
+	}
+	if expected != nil {
+		if s.TaskID != t.id() || s.round() != expected.Round || !updated.Equal(expected.UpdatedAt) {
+			return ErrTaskDeleteConflict
+		}
+		status := s.Status
+		if s.Status == "running" && s.Mode != "" && expected.Status == "failed" {
+			// The view reports an interrupted dispatch as failed. Confirm its exit below.
+			status = "failed"
+		}
+		if status != expected.Status {
+			return ErrTaskDeleteConflict
+		}
+		switch status {
+		case "completed", "failed", "stopped", "blocked":
+		default:
+			return ErrTaskDeleteConflict
+		}
+	}
+	worker, err := t.lockExitedWorker(&s)
+	if err != nil {
+		var unconfirmed workerExitUnconfirmed
+		if expected != nil && errors.As(err, &unconfirmed) {
+			return ErrTaskDeleteConflict
+		}
+		return err
+	}
+	defer worker.Close()
+	if s.Mode == "" {
+		var legacy struct {
+			ProjectRoot string `json:"project_root"`
+		}
+		if _, err := read(&legacy); err != nil {
+			return err
+		}
+		if legacy.ProjectRoot != "" {
+			if err := unlinkActive(projectActivePath(home, legacy.ProjectRoot), t.id()); err != nil {
+				return err
+			}
+		}
+	}
+	// Leave a retryable directory if removing any of the logs fails.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return os.Rename(string(t), removed)
+}
+
+type workerExitUnconfirmed string
+
+func (e workerExitUnconfirmed) Error() string { return string(e) }
+
 func (t task) lockExitedWorker(s *state) (*fileLock, error) {
 	if s.TaskID != filepath.Base(string(t)) {
 		return nil, fmt.Errorf("task directory %s contains state for %q", t, s.TaskID)
 	}
 	if s.RolePID != 0 {
-		return nil, fmt.Errorf("cannot confirm task %s role and descendants exited (last process group %d)", s.TaskID, s.RolePID)
+		return nil, workerExitUnconfirmed(fmt.Sprintf("cannot confirm task %s role and descendants exited (last process group %d)", s.TaskID, s.RolePID))
 	}
 	// The worker takes this lock before the state lock. Never wait here.
 	f, err := lock(t.path("worker.lock"), lockNonblocking)
 	if errors.Is(err, errLockBusy) {
-		return nil, fmt.Errorf("task %s worker is still running or exiting", s.TaskID)
+		return nil, workerExitUnconfirmed(fmt.Sprintf("task %s worker is still running or exiting", s.TaskID))
 	}
 	if err != nil {
 		return nil, err

@@ -9,7 +9,7 @@ import (
 	"biu/internal/worker"
 )
 
-const usage = "biu [--wait] run (--readonly|--write) [--resume task-ID] | [--wait] reopen task-ID ROUND [--fresh] | complete task-ID ROUND | status/stop/delete task-ID"
+const usage = "biu [--wait] run (--readonly|--write) [--resume task-ID] | [--wait] reopen task-ID ROUND [--fresh] | complete task-ID ROUND | status/stop/delete task-ID | web [--no-open] | serve [--origin URL]"
 
 func Run(args []string, routerRules string) error {
 	if len(args) == 1 && args[0] == "--help" {

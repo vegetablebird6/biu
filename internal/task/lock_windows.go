@@ -21,23 +21,27 @@ func (l *fileLock) Close() error {
 }
 
 func lock(path string, flags int) (*fileLock, error) {
+	return lockFile(path, windows.LOCKFILE_EXCLUSIVE_LOCK|flags, windows.OPEN_ALWAYS, windows.GENERIC_READ|windows.GENERIC_WRITE)
+}
+
+func lockExisting(path string, flags int) (*fileLock, error) {
+	return lockFile(path, flags, windows.OPEN_EXISTING, windows.GENERIC_READ)
+}
+
+func lockFile(path string, flags int, disposition, access uint32) (*fileLock, error) {
 	fail := func(err error) (*fileLock, error) {
 		return nil, &os.PathError{Op: "lock", Path: path, Err: err}
 	}
-	name := path
-	if !strings.HasPrefix(name, `\\?\`) {
-		if strings.HasPrefix(name, `\\`) {
-			name = `\\?\UNC\` + name[2:]
-		} else {
-			name = `\\?\` + name
-		}
-	}
-	p, err := windows.UTF16PtrFromString(name)
+	p, err := windowsFilePath(path)
 	if err != nil {
 		return fail(err)
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+	if disposition == windows.OPEN_EXISTING {
+		// Dashboard reads should not prevent renaming a finished task directory.
+		share |= windows.FILE_SHARE_DELETE
+	}
+	h, err := windows.CreateFile(p, access, share, nil, disposition, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return fail(err)
 	}
@@ -48,11 +52,22 @@ func lock(path string, flags int) (*fileLock, error) {
 	}
 	if err == nil {
 		var offset windows.Overlapped
-		err = windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK|uint32(flags), 0, 1, 0, &offset)
+		err = windows.LockFileEx(h, uint32(flags), 0, 1, 0, &offset)
 	}
 	if err != nil {
 		windows.CloseHandle(h)
 		return fail(err)
 	}
 	return &fileLock{handle: h}, nil
+}
+
+func windowsFilePath(path string) (*uint16, error) {
+	if !strings.HasPrefix(path, `\\?\`) {
+		if strings.HasPrefix(path, `\\`) {
+			path = `\\?\UNC\` + path[2:]
+		} else {
+			path = `\\?\` + path
+		}
+	}
+	return windows.UTF16PtrFromString(path)
 }

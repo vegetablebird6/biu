@@ -54,19 +54,24 @@ func (t task) inspectRound(waitRound int) (state, bool, error) {
 			if err != nil {
 				return false, err
 			}
-			if !s.ended() {
-				if !workerAlive {
-					s.Status = "failed"
-					s.Reason = "background worker exited before finishing"
-				} else {
-					s.Status = "running"
-				}
-			}
+			s.applyWorkerStatus(workerAlive)
 		}
 		current = *s
 		return false, nil
 	})
 	return current, workerAlive, err
+}
+
+func (s *state) applyWorkerStatus(alive bool) {
+	if s.ended() {
+		return
+	}
+	if alive {
+		s.Status = "running"
+	} else {
+		s.Status = "failed"
+		s.Reason = "background worker exited before finishing"
+	}
 }
 
 func (t task) status() error {
