@@ -18,9 +18,22 @@ func validCodexSessionID(id string) bool {
 	return codexSessionID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
 }
 
+func (w workerConfig) sessionFor(program string) (bool, error) {
+	if !w.SupportsResume && nativeCLIName(program) == "" {
+		return false, nil
+	}
+	if w.SupportsResume && slices.Contains(w.Command, "--ephemeral") {
+		return false, errors.New("supports_resume cannot be used with --ephemeral")
+	}
+	if err := validateCodexSessionCommand(w.Command); err != nil {
+		return false, err
+	}
+	return w.SupportsResume, nil
+}
+
 func validateCodexSessionCommand(argv []string) error {
 	if len(argv) < 5 || argv[1] != "exec" || argv[len(argv)-1] != "-" {
-		return errors.New("Codex sessions require a local command of the form codex exec ... -")
+		return errors.New("native Worker command must use exec ... -s {sandbox} -")
 	}
 	sandbox := false
 	for options := argv[2 : len(argv)-1]; len(options) > 0; options = options[1:] {
@@ -29,21 +42,21 @@ func validateCodexSessionCommand(argv []string) error {
 		case "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--approve-for-me", "--strict-config":
 		case "-s", "--sandbox":
 			if sandbox || len(options) < 2 || options[1] != "{sandbox}" {
-				return errors.New("Codex sessions require a single -s {sandbox}")
+				return errors.New("native Worker command requires a single -s {sandbox}")
 			}
 			sandbox = true
 			options = options[1:]
 		case "-m", "--model", "-c", "--config", "-p", "--profile", "--enable", "--disable", "--output-schema":
 			if len(options) < 2 || strings.TrimSpace(options[1]) == "" || strings.HasPrefix(options[1], "-") || options[1] == "{action}" || options[1] == "{sandbox}" {
-				return fmt.Errorf("invalid value for Codex session option %q", option)
+				return fmt.Errorf("invalid value for native Worker exec option %q", option)
 			}
 			options = options[1:]
 		default:
-			return fmt.Errorf("unsupported Codex session option %q", option)
+			return fmt.Errorf("unsupported native Worker exec option %q", option)
 		}
 	}
 	if !sandbox {
-		return errors.New("Codex sessions require a single -s {sandbox}")
+		return errors.New("native Worker command requires a single -s {sandbox}")
 	}
 	return nil
 }
@@ -60,11 +73,11 @@ func resumeSource(home string, current state, requested string) (task, state, er
 	if err != nil {
 		return "", state{}, fmt.Errorf("resume source: %w", err)
 	}
-	var s state
-	if err := readJSON(source.path("state.json"), &s); err != nil {
+	s, err := source.readState()
+	if err != nil {
 		return "", s, err
 	}
-	if s.TaskID != current.ResumeFrom || s.Status != "succeeded" || s.RolePID != 0 {
+	if s.TaskID != current.ResumeFrom || (s.Status != "succeeded" && s.Status != "completed") || s.RolePID != 0 {
 		return "", s, fmt.Errorf("resume source %s has not succeeded", current.ResumeFrom)
 	}
 	if s.Mode != current.Mode {
@@ -79,7 +92,11 @@ func resumeSource(home string, current state, requested string) (task, state, er
 	if !validCodexSessionID(s.SessionID) {
 		return "", s, fmt.Errorf("resume source %s has no supported native session", s.TaskID)
 	}
-	if successor, err := os.ReadFile(source.path("session-successor")); err == nil {
+	logs := source.roundDir(s.round())
+	if err := physicalDirectory(string(logs)); err != nil {
+		return "", s, err
+	}
+	if successor, err := os.ReadFile(logs.path("session-successor")); err == nil {
 		return "", s, fmt.Errorf("resume source %s already used by %s", s.TaskID, successor)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", s, err
@@ -87,12 +104,13 @@ func resumeSource(home string, current state, requested string) (task, state, er
 	return source, s, nil
 }
 
-func checkResumeCommand(source task, worker workerConfig, executable string) error {
+func checkResumeCommand(source task, round int, worker workerConfig, executable string) error {
 	var prior workerDispatch
-	if err := readJSON(source.path("config.json"), &prior); err != nil {
+	if err := readJSON(source.roundDir(round).path("config.json"), &prior); err != nil {
 		return err
 	}
-	if worker.Session != "codex" || worker.Name != prior.Worker.Name || worker.Session != prior.Worker.Session ||
+	resumable, err := worker.sessionFor(executable)
+	if err != nil || !resumable || worker.Name != prior.Worker.Name ||
 		!slices.Equal(worker.Command, prior.Worker.Command) {
 		return fmt.Errorf("resume source %s worker configuration has changed", source.id())
 	}

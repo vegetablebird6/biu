@@ -14,10 +14,13 @@ static int list_processes(uint32_t filter, uint32_t value, void *buffer, int siz
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func listPIDs(filter C.uint32_t, value int) ([]C.pid_t, error) {
@@ -68,17 +71,54 @@ func readProcess(pid int) (processInfo, error) {
 	size := C.int(unsafe.Sizeof(info))
 	n, err := C.proc_pidinfo(C.pid_t(pid), C.PROC_PIDTBSDINFO, 0, unsafe.Pointer(&info), size)
 	if n != size {
-		if err == syscall.ESRCH {
+		if errors.Is(err, syscall.ESRCH) {
 			return processInfo{}, nil
 		}
-		return processInfo{}, fmt.Errorf("read process %d: %v", pid, err)
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			// proc_pidinfo can deny access to a process during exec. KERN_PROC_PID
+			// independently exposes the fields required to identify the process.
+			return processFromSysctl(pid)
+		}
+		if err == nil {
+			err = syscall.EIO
+		}
+		return processInfo{}, fmt.Errorf("read process %d: %w", pid, err)
 	}
-	return processInfo{
-		pid:      pid,
-		parent:   int(info.pbi_ppid),
-		group:    int(info.pbi_pgid),
-		session:  int(C.getsid(C.pid_t(pid))),
-		identity: strconv.FormatUint(uint64(info.pbi_start_tvsec), 10) + "." + strconv.FormatUint(uint64(info.pbi_start_tvusec), 10),
-		live:     info.pbi_status != C.SZOMB,
-	}, nil
+	return darwinProcess(pid, int(info.pbi_ppid), int(info.pbi_pgid), uint64(info.pbi_start_tvsec),
+		uint64(info.pbi_start_tvusec), info.pbi_status != C.SZOMB)
+}
+
+func processFromSysctl(pid int) (processInfo, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pid)
+	if errors.Is(err, syscall.ESRCH) {
+		return processInfo{}, nil
+	}
+	if err != nil {
+		return processInfo{}, fmt.Errorf("read process %d via sysctl: %w", pid, err)
+	}
+	if len(procs) == 0 {
+		// An empty result may also occur while exec replaces a process record.
+		if _, err := unix.Getsid(pid); errors.Is(err, syscall.ESRCH) {
+			return processInfo{}, nil
+		}
+		return processInfo{}, fmt.Errorf("sysctl could not identify process %d", pid)
+	}
+	p := procs[0]
+	if len(procs) != 1 || int(p.Proc.P_pid) != pid || p.Proc.P_starttime.Sec <= 0 {
+		return processInfo{}, fmt.Errorf("invalid sysctl identity for process %d", pid)
+	}
+	return darwinProcess(pid, int(p.Eproc.Ppid), int(p.Eproc.Pgid), uint64(p.Proc.P_starttime.Sec),
+		uint64(p.Proc.P_starttime.Usec), p.Proc.P_stat != C.SZOMB)
+}
+
+func darwinProcess(pid, parent, group int, start, micros uint64, live bool) (processInfo, error) {
+	session, err := C.getsid(C.pid_t(pid))
+	if session < 0 {
+		if errors.Is(err, syscall.ESRCH) {
+			return processInfo{}, nil
+		}
+		return processInfo{}, fmt.Errorf("read session of process %d: %w", pid, err)
+	}
+	return processInfo{pid: pid, parent: parent, group: group, session: int(session),
+		identity: strconv.FormatUint(start, 10) + "." + strconv.FormatUint(micros, 10), live: live}, nil
 }

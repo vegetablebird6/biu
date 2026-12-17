@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -136,6 +138,9 @@ func testDeletePaths(t *testing.T, binary string) {
 		t.Fatal(err)
 	}
 	f.reject("", "noncanonical directory", "delete", id)
+	f.reject("", "noncanonical directory", "status", id)
+	f.reject("", "noncanonical directory", "stop", id)
+	assertAbsent(t, filepath.Join(f.project, "state.lock"))
 	if _, err := os.Stat(target); err != nil {
 		t.Fatal(err)
 	}

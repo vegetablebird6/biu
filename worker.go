@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -31,7 +33,7 @@ func workerInstructions(mode string, resume bool) string {
 	if mode == modeReadonly {
 		text += "只在 repositories 列出的目录内取证，以第一项作为工作目录。不得写入仓库或改动 Git 状态。"
 	} else {
-		text += "只在当前开发目录修改并自测，保留已有无关改动。"
+		text += "只在当前开发目录修改并自测，保留已有无关改动。在 evidence 中列出本轮实际改动的全部文件及可定位的改动依据，无改动时明确说明，并区分用户已有改动。"
 	}
 	if resume {
 		text += "本轮完整要求优先于先前会话中的要求，先前授权不会扩展本轮权限。"
@@ -47,18 +49,20 @@ func runWorker(t task, home string, ack *os.File) error {
 	if info, err := ack.Stat(); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 		return errors.New("worker startup pipe is missing")
 	}
-	syscall.CloseOnExec(int(ack.Fd()))
-	workerLock, err := lock(t.path("worker.lock"), syscall.LOCK_NB)
+	if err := protectStartupPipe(ack); err != nil {
+		fmt.Fprint(ack, err)
+		return err
+	}
+	workerLock, err := lock(t.path("worker.lock"), lockNonblocking)
 	if err != nil {
 		fmt.Fprint(ack, err)
 		return err
 	}
 	defer workerLock.Close()
 
-	var s state
 	var h handoff
 	var job workerDispatch
-	err = readJSON(t.path("state.json"), &s)
+	s, err := t.readState()
 	if err != nil {
 		fmt.Fprint(ack, err)
 		return err
@@ -68,23 +72,28 @@ func runWorker(t task, home string, ack *os.File) error {
 		fmt.Fprint(ack, err)
 		return err
 	}
-	err = readJSON(t.path("worker.input.json"), &h)
+	logs := t.roundDir(s.round())
+	err = readJSON(logs.path("worker.input.json"), &h)
+	if err == nil && (h.TaskID != t.id() || h.Mode != s.Mode || h.Round != s.round() && (h.Round != 0 || s.round() != 1) ||
+		h.ResumeFrom != s.ResumeFrom || h.ResumeRound != s.ResumeRound || !slices.Equal(h.Repositories, s.Repositories)) {
+		err = fmt.Errorf("task %s round %d does not match its Worker input", t.id(), s.round())
+	}
 	if err == nil {
-		err = readJSON(t.path("config.json"), &job)
+		err = readJSON(logs.path("config.json"), &job)
 	}
 	if err == nil {
 		err = t.dispatch(job, s, h, home, ack)
 	}
 	if err != nil {
 		fmt.Fprint(ack, err)
-		return t.fail(err)
+		return t.fail(s.round(), err)
 	}
 	return nil
 }
 
-func (t task) fail(cause error) error {
+func (t task) fail(round int, cause error) error {
 	err := t.withState(func(s *state) (bool, error) {
-		if s.ended() {
+		if s.round() != round || s.ended() {
 			return false, nil
 		}
 		if s.RolePID == 0 && (s.Status == "stopping" || errors.Is(cause, errStopping)) {
@@ -94,7 +103,7 @@ func (t task) fail(cause error) error {
 		}
 		return true, nil
 	})
-	return fmt.Errorf("task %s: %w (logs %s)", t.id(), errors.Join(cause, err), string(t))
+	return fmt.Errorf("task %s: %w (logs %s)", t.id(), errors.Join(cause, err), t.roundDir(round))
 }
 
 func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack *os.File) error {
@@ -102,14 +111,21 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 		return fmt.Errorf("task config must contain the selected worker %q", s.Worker)
 	}
 	argv := job.Argv
+	resumable, err := job.Worker.sessionFor(argv[0])
+	if err != nil {
+		return err
+	}
+	logs := t.roundDir(s.round())
 	record := map[string]any{
 		"argv": argv, "cwd": s.WorkDir, "mode": s.Mode, "worker": s.Worker,
 		"repositories": s.Repositories, "session_mode": "one-shot",
 	}
 	if s.ResumeFrom != "" {
 		record["resume_from"] = s.ResumeFrom
+		record["resume_from_round"] = s.ResumeRound
 	}
-	commandFile := t.path("worker.command.json")
+	record["round"] = s.round()
+	commandFile := logs.path("worker.command.json")
 	if err := writeJSON(commandFile, record); err != nil {
 		return err
 	}
@@ -128,10 +144,10 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 	record["scratch_dir"] = scratch
 
 	var session *codexTurn
-	if job.Worker.Session == "codex" {
+	if resumable {
 		session = &codexTurn{
 			resumeID:    job.ResumeID,
-			events:      t.path("worker.events.jsonl"),
+			events:      logs.path("worker.events.jsonl"),
 			lastMessage: filepath.Join(scratch, "codex-last-message"),
 		}
 		record["session_mode"] = "fresh"
@@ -140,15 +156,17 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 			record["requested_session_id"] = job.ResumeID
 		}
 	}
+	var roleEnv, unsetEnv []string
 	if s.Mode == modeReadonly {
 		plan, err := protectReadOnly(argv, s.Repositories, scratch, session)
 		if err != nil {
 			return fmt.Errorf("protect read-only repositories: %w (command %s)", err, commandFile)
 		}
 		argv = plan.argv
+		roleEnv, unsetEnv = plan.env, plan.unsetEnv
 		if plan.trae {
 			h.Instructions += "如果 goal 给出具体文件，第一步用 TRAE 内置 Read 打开它的完整绝对路径。若只给了相对路径，从 repositories 中对应的目录解析。Glob 无匹配不能证明文件不存在。无法读取目标时，在 summary 或 untested 写清已尝试的路径和证据缺口，不向相邻项目猜测。"
-			if err := writeJSON(t.path("worker.input.json"), h); err != nil {
+			if err := writeJSON(logs.path("worker.input.json"), h); err != nil {
 				return err
 			}
 		}
@@ -160,7 +178,7 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 	if err := writeJSON(commandFile, record); err != nil {
 		return err
 	}
-	output, err := t.runRole(argv, s.WorkDir, scratch, h, ack, job.TimeoutSeconds, session)
+	output, err := t.runRole(argv, s.WorkDir, scratch, logs, h, ack, job.TimeoutSeconds, session, roleEnv, unsetEnv)
 	if err != nil {
 		return err
 	}
@@ -193,12 +211,12 @@ func workerScratch(home string) (string, error) {
 	return os.MkdirTemp(dir, "worker-")
 }
 
-func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.File, timeout int, session *codexTurn) (roleOutput, error) {
-	input, err := os.ReadFile(t.path("worker.input.json"))
+func (t task) runRole(argv []string, cwd, scratch string, logs task, h handoff, ack *os.File, timeout int, session *codexTurn, roleEnv, unsetEnv []string) (roleOutput, error) {
+	input, err := os.ReadFile(logs.path("worker.input.json"))
 	if err != nil {
 		return roleOutput{}, err
 	}
-	stdoutPath := t.path("worker.stdout.json")
+	stdoutPath := logs.path("worker.stdout.json")
 	streamPath := stdoutPath
 	if session != nil {
 		streamPath = session.events
@@ -207,8 +225,12 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 	if err != nil {
 		return roleOutput{}, err
 	}
-	defer stdout.Close()
-	stderrPath := t.path("worker.stderr.log")
+	defer func() {
+		if stdout != nil {
+			stdout.Close()
+		}
+	}()
+	stderrPath := logs.path("worker.stderr.log")
 	stderr, err := os.OpenFile(stderrPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return roleOutput{}, err
@@ -218,43 +240,68 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = append(cmd.Environ(), "TMPDIR="+scratch)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(cmd.Env, "TEMP="+scratch, "TMP="+scratch)
+	}
+	if len(unsetEnv) != 0 {
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			if runtime.GOOS == "windows" {
+				return slices.ContainsFunc(unsetEnv, func(key string) bool { return strings.EqualFold(name, key) })
+			}
+			return slices.Contains(unsetEnv, name)
+		})
+	}
+	cmd.Env = append(cmd.Env, roleEnv...)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = time.Second
 
+	var started *exec.Cmd
+	var processes roleProcesses
+	var startupErr error
 	err = t.withState(func(s *state) (bool, error) {
 		if s.Status != "running" || s.RolePID != 0 {
 			return false, errStopping
 		}
 		if h.ResumeFrom != "" {
 			// The launcher holds start.lock until it receives acknowledgement.
-			path := filepath.Join(filepath.Dir(string(t)), h.ResumeFrom, "session-successor")
+			source := task(filepath.Join(filepath.Dir(string(t)), h.ResumeFrom))
+			path := source.roundDir(h.ResumeRound).path("session-successor")
 			if err := writeAtomic(path, []byte(h.TaskID)); err != nil {
 				return false, fmt.Errorf("record session successor: %w", err)
 			}
 		}
-		if err := cmd.Start(); err != nil {
-			return false, fmt.Errorf("start worker: %w", err)
+		started, processes, startupErr = startRole(cmd)
+		if startupErr != nil {
+			startupErr = fmt.Errorf("start worker: %w", startupErr)
 		}
-		s.RolePID = cmd.Process.Pid
+		if started == nil {
+			return false, startupErr
+		}
+		s.RolePID = started.Process.Pid
 		return true, nil
 	})
-	exitPath := t.path("worker.exit.json")
-	if cmd.Process == nil {
+	exitPath := logs.path("worker.exit.json")
+	if started == nil {
 		return roleOutput{}, errors.Join(err, writeJSON(exitPath, map[string]any{"exit_code": -1, "error": err.Error()}))
 	}
+	cmd = started
+	defer processes.close()
 	wait := make(chan error, 1)
 	go func() { wait <- cmd.Wait() }()
-	processes := roleProcesses{known: make(map[int]string)}
-	if err != nil {
+	if launchErr := errors.Join(err, startupErr); launchErr != nil {
 		stopErr := processes.terminate()
 		if stopErr == nil {
 			<-wait
+			if startupErr != nil {
+				stopErr = t.clearRolePID()
+			}
 		} else {
 			_ = cmd.Process.Kill()
 		}
-		return roleOutput{}, errors.Join(err, stopErr)
+		launchErr = errors.Join(launchErr, stopErr)
+		return roleOutput{}, errors.Join(launchErr, writeJSON(exitPath, map[string]any{"exit_code": -1, "error": launchErr.Error()}))
 	}
 
 	fmt.Fprint(ack, "ok")
@@ -270,11 +317,15 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 		exitRecord["error"] = err.Error()
 		return roleOutput{}, errors.Join(err, writeJSON(exitPath, exitRecord))
 	}
-	exitRecord["exit_code"] = cmd.ProcessState.ExitCode()
-	clearErr := t.withState(func(s *state) (bool, error) {
-		s.RolePID = 0
-		return true, nil
-	})
+	exitCode := -1
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+	exitRecord["exit_code"] = exitCode
+	clearErr := t.clearRolePID()
+	// Windows cannot replace the one-shot output while the writer is open.
+	closeErr := stdout.Close()
+	stdout = nil
 	var output roleOutput
 	var readErr error
 	if session == nil {
@@ -282,7 +333,7 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 	} else {
 		output.raw, output.sessionID, readErr = session.collect(roleErr == nil, stdoutPath, exitRecord)
 	}
-	if err := errors.Join(roleErr, readErr); err != nil {
+	if err := errors.Join(roleErr, closeErr, readErr); err != nil {
 		exitRecord["error"] = err.Error()
 		roleErr = fmt.Errorf("worker: %w; see %s", err, stderrPath)
 	}
@@ -291,7 +342,7 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 		return roleOutput{}, err
 	}
 	if payload := fencedWorkerJSON(output.raw); payload != nil {
-		if err := writeAtomic(t.path("worker.stdout.log"), output.raw); err != nil {
+		if err := writeAtomic(logs.path("worker.stdout.log"), output.raw); err != nil {
 			return roleOutput{}, err
 		}
 		if err := writeAtomic(stdoutPath, payload); err != nil {
@@ -300,6 +351,13 @@ func (t task) runRole(argv []string, cwd, scratch string, h handoff, ack *os.Fil
 		output.raw = payload
 	}
 	return output, nil
+}
+
+func (t task) clearRolePID() error {
+	return t.withState(func(s *state) (bool, error) {
+		s.RolePID = 0
+		return true, nil
+	})
 }
 
 func fencedWorkerJSON(raw []byte) []byte {
@@ -330,10 +388,9 @@ func (t task) waitRole(wait <-chan error, processes roleProcesses, timeout time.
 		case err := <-wait:
 			return err, processes.terminate()
 		case <-ticker.C:
-			var s state
-			stateErr := readJSON(t.path("state.json"), &s)
+			s, stateErr := t.readState()
 			if stateErr == nil && s.Status != "stopping" {
-				if _, stateErr = processes.observe(); stateErr == nil {
+				if stateErr = processes.check(); stateErr == nil {
 					continue
 				}
 			}

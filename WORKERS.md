@@ -7,11 +7,40 @@
 - `{action}` 展开为 `readonly` 或 `write`。
 - `{sandbox}` 展开为 `read-only` 或 `workspace-write`。
 - 两个占位符都需要单独作为一个参数。使用兼容 CLI 时，以 `"-s", "{sandbox}"` 传入当前模式。
-- biu 通过受支持的 Codex 沙箱或 macOS 写保护执行只读任务。写入权限由 Worker CLI 按配置执行。
+- macOS 上，ChatGPT.app 自带的 Codex 和 `~/.local/share/traex/current/traex` 指向的安装版本使用各自的原生只读沙箱，命令日志的 `read_only_guard` 分别为 `codex-read-only`、`trae-read-only`。其他安装路径或 Worker 使用 macOS 系统写保护，日志标为 `macos-sandbox`。
+- Linux 和 Windows 的只读任务需要仓库外的受信任原生 Codex 或 TRAE CLI 程序，Linux 需要 ELF。Windows 读写任务都要求 `command` 指向原生 `.exe`，例如 `codex.exe`，安装入口可能另有 `.cmd` 包装。写入权限由 Worker CLI 按配置执行。
+- Windows 只读任务需要 Worker CLI 已具备原生沙箱能力。biu 默认给 Codex 选择 `mxc`，给 TRAE CLI 选择 `unelevated`。自动回归检查配置和参数。真实 CLI 沙箱可用性按[只读保护对照用例](TESTING.md#对照验证真实-cli-的只读保护)在目标环境核对。
+- Codex 原生只读任务要求 `CODEX_HOME` 和非空的 `CODEX_SQLITE_HOME` 位于所选仓库的工作树之外。相对路径从 Worker 工作目录解析，符号链接按实际指向检查。
 
-`session` 选择 biu 用于续接的协议。[Codex 示例](profiles/codex/config.json) 使用 `session: codex`。该协议要求 CLI 支持 `exec --json -o FILE` 和按原生会话 ID 续接，配置保留 `-s {sandbox}`，由 biu 管理会话和输出参数。
+Worker 条目可设置 `"supports_resume": true`。省略或填 `false` 时每次开新会话。启用时，`command` 须使用 `exec ... -s {sandbox} -` 的形式，且 CLI 须支持 `--json` 事件、`-o FILE` 最后一条回复和按原生会话 ID 执行 `exec resume`。四份示例都已启用，续接实测 CLI 为 Codex 和 TRAE CLI。其他 CLI 须兼容同一协议。biu 会拒绝不兼容的命令参数，`true` 和 `--ephemeral` 同时使用也会直接报错。只读任务仍需通过本平台的受信任程序、路径和权限校验。
 
-省略 `session` 时，每次派工启动新会话。[TRAE CLI 示例](profiles/traecli/config.json) 采用这种配置。`traecli exec resume` 可以恢复原生会话，但 biu 会在只读任务结束时清理临时会话目录。仅添加 `session` 无法保留这段历史。
+两款 CLI 的 `config.json` 沿用本机设置，`custom.json` 显式指定模型和思考强度。只读和写任务都由 CLI 读取自己的配置。`default_worker` 选择 Worker 条目。配置文件及多 Worker 合并示例见 [README](README.md#选择-worker-配置)。
+
+原生只读任务传入 `-s read-only`，禁止自动升权。原生沙箱不可用时任务报错，保持原授权。biu 保留 CLI 自己的规则和工具设置。MCP、插件和其他外部工具可能在原生沙箱之外运行，由用户和 CLI 管理其权限。CLI 自身写日志和状态时也可能不受原生沙箱约束，相关目录应配置在工作树之外。
+
+### 可选的模型设置
+
+可以在 Worker 的 `command` 中单独或同时指定供应商、模型和思考强度。未指定的项沿用 CLI 设置。下面的 JSON 是一个 `workers` 条目，将示例值换成本机 CLI 支持的值。
+
+```json
+{
+  "name": "codex-worker",
+  "supports_resume": true,
+  "command": [
+    "codex", "exec", "--skip-git-repo-check",
+    "-c", "model_provider=\"provider-id\"",
+    "-m", "model-id",
+    "-c", "model_reasoning_effort=\"high\"",
+    "-s", "{sandbox}", "-"
+  ]
+}
+```
+
+TRAE CLI 只读任务沿用原有登录目录，结束后清理本轮临时目录，biu 保留任务结果、证据和日志。原生 CLI 状态目录须位于所选仓库的工作树之外。
+
+### 迁移旧配置
+
+升级前，从实际使用的配置文件中删除各 `workers` 条目的旧 `session`、`write_session` 和 `resume` 字段。对支持上述原生续接的 Worker 设置 `"supports_resume": true`，并从 `command` 移除 `--ephemeral`。重装保留个人配置、任务记录和 CLI 会话。改过命令参数时，显式续接原任务可能因校验失败被拒绝。
 
 ## 手动派工
 
@@ -19,11 +48,27 @@
 
 只读请求默认读当前目录，也可以从包含多个项目的目录调用，并在 `repositories` 中列出要读的目录，例如 `["tool-a","tool-b"]`。相对路径按调用目录解析，第一项目录是 Worker 的工作目录。
 
-下面的只读例子在 biu 源码目录运行。
+下面的只读例子在 biu 源码目录运行。macOS 或 Linux 使用 shell 管道。
 
 ```sh
 printf '%s\n' '{"goal":"读取 go.mod，报告模块名和声明的 Go 版本，并指出依据所在行"}' |
   "$HOME/.biu/bin/biu" --wait run --readonly
+```
+
+Windows PowerShell 使用 UTF-8 传入请求并读取结果。聊天中的 Router 可以直接使用 `router-rules` 返回的 PowerShell 前缀。
+
+```powershell
+& {
+    $biuEncoding = [Console]::OutputEncoding
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try {
+        [Console]::OutputEncoding = $OutputEncoding
+        '{"goal":"读取 go.mod，报告模块名和声明的 Go 版本，并指出依据所在行"}' |
+            & "$HOME\.biu\bin\biu.exe" --wait run --readonly
+    } finally {
+        [Console]::OutputEncoding = $biuEncoding
+    }
+}
 ```
 
 写任务以调用时的当前目录作为工作目录。下面的示例先进入一个新建的临时目录，只在其中创建并验证一个样例文件。任务结束后可按输出路径查看样例。
@@ -42,13 +87,54 @@ printf '%s\n' '{"goal":"读取 go.mod，报告模块名和声明的 Go 版本，
 | 命令 | 用途 |
 | --- | --- |
 | `biu [--wait] run (--readonly\|--write) [--resume ID]` | 派发一次并输出新任务号。`--wait` 在前台等待本轮结束。 |
-| `biu status ID` | 查看任务状态、结果和日志位置。 |
+| `biu status ID` | 查看当前状态、轮次、结果和日志位置。 |
+| `biu complete ID ROUND` | 核实 Worker 结果和证据后，将已核对的轮次标为 `completed`。 |
+| `biu [--wait] reopen ID ROUND [--fresh]` | 在原任务下启动新一轮，标准输入传入 `feedback`。 |
 | `biu stop ID` | 停止任务及已跟踪的子进程。 |
 | `biu delete ID` | 删除已结束且进程已退出的任务记录与日志。 |
 
+Worker 应在本轮结束前关闭自己启动的后台服务。macOS 和 Linux 的进程跟踪覆盖已发现的子进程。子进程脱离会话且在 biu 发现前已被原父进程弃管时，无法保证它随任务退出。
+
+### 试跑 TRAE CLI
+
+先按本机 CLI 的方式登录。在 biu 解压目录或源码目录运行。下面默认沿用本机模型，需试跑显式配置时可把路径改为 `profiles/traecli/custom.json` 并按账号调整模型和思考强度。`BIU_CONFIG` 仅用于试跑，已有配置保留。若示例中的命令名找不到原生 CLI，先在示例的副本中填写实际路径，再把下面的配置路径指向该副本。
+
+macOS 或 Linux
+
+```sh
+biu_task=$(
+  printf '%s\n' '{"goal":"读取 README.md，列出其中的构建目标并指出所在小节"}' |
+    BIU_CONFIG="$PWD/profiles/traecli/config.json" "$HOME/.biu/bin/biu" --wait run --readonly
+) && "$HOME/.biu/bin/biu" status "$biu_task"
+```
+
+Windows PowerShell
+
+```powershell
+& {
+    $previousConfig = $env:BIU_CONFIG
+    $biuEncoding = [Console]::OutputEncoding
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try {
+        $env:BIU_CONFIG = (Resolve-Path .\profiles\traecli\config.json).Path
+        [Console]::OutputEncoding = $OutputEncoding
+        $biuTask = '{"goal":"读取 README.md，列出其中的构建目标并指出所在小节"}' |
+            & "$HOME\.biu\bin\biu.exe" --wait run --readonly
+        if ($biuTask) { & "$HOME\.biu\bin\biu.exe" status $biuTask }
+    } finally {
+        [Console]::OutputEncoding = $biuEncoding
+        $env:BIU_CONFIG = $previousConfig
+    }
+}
+```
+
+成功时 `status` 返回 `succeeded`，`worker` 为 `traecli-worker`。结果应列出与 README 一致的 Linux amd64/arm64、macOS arm64 和 Windows amd64 构建目标。
+
 ### 续接任务
 
-在使用支持续接的 Worker 时，用 `--resume ID` 指定同一会话最新且仍可用的成功任务。保持模式、目录范围、Worker 和配置一致。每个来源只能续接一次。仍需提供本轮完整 `goal`，并在多目录只读任务中传入相同顺序的 `repositories`。显式续接失败会返回错误，本轮结束。
+同主题、同范围、同模式的新增或变更要求另建任务。如果对应任务的 `status` 给出 `resume_task`，将该值传给 `run --resume` 并提供本轮完整 `goal`。多目录只读任务须按相同顺序传入 `repositories`。首次独立复核开新的只读任务和会话，修复后的复验可另建只读任务并按需续接原复核会话。biu 检查来源、模式、范围和 Worker 配置，拒绝跨权限续接。
+
+`succeeded` 和 `completed` 的任务可提供 `resume_task`。原生会话被取用后，来源的续接提示移除，历史状态、结果和日志继续可查。显式续接失败会直接返回错误并结束本轮，无自动重试。
 
 例如已完成上面的临时目录写任务，先 `cd` 到上一段打印的「样例目录」，再执行以下命令。把 `task-123456` 换成实际任务号。
 
@@ -59,11 +145,26 @@ printf '%s\n' '{"goal":"在当前目录把 answer.txt 的内容改为一行 done
 
 可对照新任务 `worker.input.json` 的 `resume_from`、`worker.command.json` 的 `requested_session_id` 和 `worker.exit.json` 的 `session_id` 检查续接。
 
+### 完成与返工
+
+`succeeded` 表示 Worker 返回有效结果。Router 对照原目标、授权和验收标准核实证据，满足后调用 `biu complete ID ROUND`，状态变为 `completed`。`ROUND` 使用 `status` 给出的当前轮次。
+
+原交付有缺陷时，在任务原 `work_dir` 重开。输入只包含 `feedback`，写清复现、预期、实测与当前授权。原目标、目录范围、模式和 Worker 沿用。
+
+```sh
+printf '%s\n' '{"feedback":"节点首轮失败后没有重试。预期最大次数允许时继续执行，请在原授权范围内修复并自测。"}' |
+  "$HOME/.biu/bin/biu" --wait reopen task-123456 1
+```
+
+处于 `succeeded` 或 `completed` 时可重开，优先续接原会话。原轮次没有会话或会话已被后继任务取用时，重开会在原任务号下启动新会话。恢复 `failed` 或 `stopped` 的任务须显式加 `--fresh`。配置不匹配或实际续接失败时，先报告具体错误。当 Worker 名称、命令和可执行路径均相同，仅关闭 `supports_resume` 时，可显式加 `--fresh` 在原任务号下按单次模式返工，保留旧轮记录。改用不同命令时另建任务。
+
+首轮日志位于任务目录根。重开时首轮状态归档到 `rounds/1/state.json`，后续轮次的日志在 `rounds/N`。任务根的 `state.json` 和 `status` 都指向当前轮，`log_dir` 给出当前轮日志路径。
+
 ## 调用协议
 
-Worker 从标准输入读取 JSON。字段有 `task_id`、`mode`（`readonly` 或 `write`）、`goal`、`instructions`、`repositories`、`worker`，续接时另有 `resume_from`（来源任务号）。执行和写入范围以本轮请求为准。
+Worker 从标准输入读取 JSON。字段有 `task_id`、`round`、`mode`（`readonly` 或 `write`）、`goal`、`instructions`、`repositories` 和 `worker`。重开时另有 `feedback`，续接时另有 `resume_from` 和 `resume_from_round`。执行和写入范围以本轮请求为准。
 
-标准输出提供最终 JSON，诊断写到标准错误。使用 Codex 会话时，biu 从 CLI 的最后一条回复读取 JSON。结果中的 `summary` 是非空结论，`evidence` 是至少含一条非空字符串的数组，`untested` 是可选的未测项数组。
+标准输出提供最终 JSON，诊断写到标准错误。使用原生续接的调用从 CLI 的最后一条回复读取 JSON。结果中的 `summary` 是非空结论，`evidence` 是至少含一条非空字符串的数组，`untested` 是可选的未测项数组。
 
 ```json
 {"summary":"缺列时报告全部列名","evidence":["运行缺列样例，退出码为 1，输出包含缺少的两列"],"untested":["大文件导入"]}

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
+	"runtime"
 )
 
 func deleteTask(home, id string) error {
@@ -31,8 +31,8 @@ func deleteTask(home, id string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := physicalDirectory(string(t)); err != nil {
-		return fmt.Errorf("task %s: %w", id, err)
+	if err := t.checkDirectory(); err != nil {
+		return err
 	}
 	err = t.withState(func(s *state) (bool, error) {
 		worker, err := t.lockExitedWorker(s)
@@ -54,15 +54,22 @@ func deleteTask(home, id string) error {
 			}
 		}
 		// Leave a retryable directory if removing any of the logs fails.
+		if runtime.GOOS == "windows" {
+			return false, nil
+		}
 		return false, os.Rename(string(t), removed)
 	})
+	if err == nil && runtime.GOOS == "windows" {
+		// With start.lock held, status/stop/start cannot reopen the directory locks.
+		err = os.Rename(string(t), removed)
+	}
 	if err != nil {
 		return fmt.Errorf("delete task %s: %w", id, err)
 	}
 	return purgeTask(removed, id)
 }
 
-func (t task) lockExitedWorker(s *state) (*os.File, error) {
+func (t task) lockExitedWorker(s *state) (*fileLock, error) {
 	if s.TaskID != filepath.Base(string(t)) {
 		return nil, fmt.Errorf("task directory %s contains state for %q", t, s.TaskID)
 	}
@@ -70,8 +77,8 @@ func (t task) lockExitedWorker(s *state) (*os.File, error) {
 		return nil, fmt.Errorf("cannot confirm task %s role and descendants exited (last process group %d)", s.TaskID, s.RolePID)
 	}
 	// The worker takes this lock before the state lock. Never wait here.
-	f, err := lock(t.path("worker.lock"), syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	f, err := lock(t.path("worker.lock"), lockNonblocking)
+	if errors.Is(err, errLockBusy) {
 		return nil, fmt.Errorf("task %s worker is still running or exiting", s.TaskID)
 	}
 	if err != nil {

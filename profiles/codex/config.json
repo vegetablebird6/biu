@@ -3,13 +3,11 @@
   "workers": [
     {
       "name": "codex-worker",
-      "session": "codex",
+      "supports_resume": true,
       "command": [
-        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        "codex",
         "exec",
         "--skip-git-repo-check",
-        "-c",
-        "model_reasoning_effort=\"medium\"",
         "-s",
         "{sandbox}",
         "-"

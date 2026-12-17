@@ -1,9 +1,12 @@
+//go:build !windows
+
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"syscall"
 	"time"
 )
@@ -20,6 +23,40 @@ type processInfo struct {
 type roleProcesses struct {
 	known map[int]string
 }
+
+func configureWorkerLaunch(cmd *exec.Cmd, log, ack *os.File) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.ExtraFiles = []*os.File{ack}
+}
+
+func workerStartupPipe() *os.File {
+	return os.NewFile(3, "startup pipe")
+}
+
+func protectStartupPipe(ack *os.File) error {
+	syscall.CloseOnExec(int(ack.Fd()))
+	return nil
+}
+
+func runRoleHelper(_ []string) error {
+	return errors.New(usage)
+}
+
+func startRole(cmd *exec.Cmd) (*exec.Cmd, roleProcesses, error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, roleProcesses{}, err
+	}
+	return cmd, roleProcesses{known: make(map[int]string)}, nil
+}
+
+func (p roleProcesses) check() error {
+	_, err := p.observe()
+	return err
+}
+
+func (p roleProcesses) close() {}
 
 func (p roleProcesses) observe() ([]processInfo, error) {
 	workerPID := os.Getpid()

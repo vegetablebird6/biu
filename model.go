@@ -13,9 +13,9 @@ const (
 )
 
 type workerConfig struct {
-	Name    string   `json:"name"`
-	Command []string `json:"command"`
-	Session string   `json:"session,omitempty"`
+	Name           string   `json:"name"`
+	Command        []string `json:"command"`
+	SupportsResume bool     `json:"supports_resume,omitempty"`
 }
 
 type config struct {
@@ -46,15 +46,6 @@ func (c config) forTask(requested string) (config, string, error) {
 	worker, ok := names[name]
 	if !ok {
 		return config{}, "", fmt.Errorf("unknown worker %q", name)
-	}
-	switch worker.Session {
-	case "":
-	case "codex":
-		if err := validateCodexSessionCommand(worker.Command); err != nil {
-			return config{}, "", fmt.Errorf("worker %q: %w", worker.Name, err)
-		}
-	default:
-		return config{}, "", fmt.Errorf("worker %q: unsupported session mode %q", worker.Name, worker.Session)
 	}
 	c.Workers = []workerConfig{worker}
 	c.DefaultWorker = name
@@ -87,9 +78,12 @@ type request struct {
 type handoff struct {
 	request
 	TaskID       string `json:"task_id"`
+	Round        int    `json:"round,omitempty"`
+	Feedback     string `json:"feedback,omitempty"`
 	Mode         string `json:"mode"`
 	Instructions string `json:"instructions"`
 	ResumeFrom   string `json:"resume_from,omitempty"`
+	ResumeRound  int    `json:"resume_from_round,omitempty"`
 }
 
 type workerResult struct {
@@ -103,19 +97,24 @@ func parseWorkerResult(raw []byte) (workerResult, error) {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return result, fmt.Errorf("invalid worker result: %w", err)
 	}
+	return result, result.validate()
+}
+
+func (result workerResult) validate() error {
 	if strings.TrimSpace(result.Summary) == "" || len(result.Evidence) == 0 {
-		return result, errors.New("worker result requires a nonempty summary and a nonempty evidence array")
+		return errors.New("worker result requires a nonempty summary and a nonempty evidence array")
 	}
 	for _, evidence := range result.Evidence {
 		if strings.TrimSpace(evidence) == "" {
-			return result, errors.New("worker evidence entries must be nonempty")
+			return errors.New("worker evidence entries must be nonempty")
 		}
 	}
-	return result, nil
+	return nil
 }
 
 type state struct {
 	TaskID       string        `json:"task_id"`
+	Round        int           `json:"round,omitempty"`
 	Status       string        `json:"status"`
 	Mode         string        `json:"mode,omitempty"`
 	Worker       string        `json:"worker,omitempty"`
@@ -123,10 +122,18 @@ type state struct {
 	Repositories []string      `json:"repositories,omitempty"`
 	LogDir       string        `json:"log_dir,omitempty"`
 	ResumeFrom   string        `json:"resume_from,omitempty"`
+	ResumeRound  int           `json:"resume_from_round,omitempty"`
 	SessionID    string        `json:"session_id,omitempty"`
 	Reason       string        `json:"reason,omitempty"`
 	Result       *workerResult `json:"result,omitempty"`
 	RolePID      int           `json:"role_pid,omitempty"`
+}
+
+func (s state) round() int {
+	if s.Round == 0 && (s.Mode == modeReadonly || s.Mode == modeWrite) {
+		return 1
+	}
+	return s.Round
 }
 
 func (s state) ended() bool {

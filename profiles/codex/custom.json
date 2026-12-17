@@ -1,0 +1,21 @@
+{
+  "default_worker": "codex-worker",
+  "workers": [
+    {
+      "name": "codex-worker",
+      "supports_resume": true,
+      "command": [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "-m",
+        "gpt-6.2-sol",
+        "-c",
+        "model_reasoning_effort=\"high\"",
+        "-s",
+        "{sandbox}",
+        "-"
+      ]
+    }
+  ]
+}

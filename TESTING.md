@@ -1,13 +1,13 @@
 # biu 验证
 
-在 biu 源码目录运行自动回归。需要 macOS、Go 1.22 或更新版本、Git 和 cgo 工具链。涉及 macOS 只读保护的用例需要宿主允许子进程启动沙箱。
+在 biu 源码目录运行自动回归。使用 Go 1.22 或更新版本。macOS 原生用例还需要 Git、启用 cgo 和 Xcode Command Line Tools，涉及系统只读保护的用例需要宿主允许子进程启动沙箱。
 
 ```sh
 go test -count=1 ./...
 go vet ./...
 ```
 
-`go test -count=1 -v ./...` 会列出各用例。测试使用临时任务目录和脚本 Worker，Codex 会话协议用模拟 CLI 验证。真实 CLI 的启动、续接和 Router 的自然语言判断分别用下面的步骤验证。
+`go test -count=1 -run '^TestPortableCLI$' -v .` 可单独在 Windows PowerShell、Linux 或 macOS 运行跨平台用例。该用例在临时目录构建并调用真实 biu 可执行文件，用 Go 程序模拟 Worker，检查规则前缀、UTF-8 请求、任务状态、写入、日志、续接策略、进程树停止、超时和删除。Windows 用例实际执行 PowerShell 前缀。原有 POSIX 回归在 macOS 和 Linux 运行，依赖 macOS 系统沙箱的模拟只读用例在 macOS 运行。真实 Worker CLI 的启动、权限和续接，以及 Router 的自然语言判断，用下文的手动场景核对。
 
 ## 自动回归检查点
 
@@ -15,11 +15,18 @@ go vet ./...
 | --- | --- |
 | 技能入口 | `router-rules` 输出内置规则和实际命令前缀，任务数不变。 |
 | 只读范围 | 一次调用直接读取列出的目录或 worktree 现状，包括未提交文件。首项是实际工作目录，写入两处都被拒。 |
-| 写入和交付 | 写任务在指定的当前目录改动和自测。有效结果带结论和证据，缺失交付或格式无效时标记失败。 |
-| 选择 Worker | 省略 `worker` 使用 `default_worker`，传入已配置的 `name` 时选用对应条目。 |
+| 写入和交付 | 写任务在指定的当前目录改动和自测。有效结果先为 `succeeded`。核实证据后 `complete ID ROUND` 标为 `completed`，过期轮次被拒绝。缺少结果或格式无效时标记失败。 |
+| 选择 Worker | 省略 `worker` 使用 `default_worker`，传入已配置的 `name` 时选用对应条目。四份示例均保留 `supports_resume: true`。各 CLI 的 `config.json` 沿用本机 CLI 设置，`custom.json` 显式指定模型和思考强度。 |
 | 失败和停止 | 启动、退出、超时和结果校验失败保留具体原因，每次至多一次启动。前台等待对应本次派发。停止后保留已写文件和日志。 |
-| 会话续接 | `--resume` 建新任务，完整要求保存在新任务中。写和只读各自可续接。范围、模式、Worker 和配置必须匹配，已被使用的来源不可再次续接。显式续接失败直接报错。 |
+| 会话续接 | 尚可续接的 `succeeded` 或 `completed` 任务返回 `resume_task`。`run --resume` 新建任务，保留来源的状态和证据。biu 校验范围、模式、Worker 和配置，显式续接失败直接报错。 |
+| 原交付返工 | `reopen ID ROUND` 保留原任务号、目标、工作目录、范围、模式和 Worker。首轮 `log_dir` 在任务根，重开后指向 `rounds/2`，首轮状态归档在 `rounds/1/state.json`。失败和停止后的恢复须用 `--fresh`。 |
 | 任务清理 | 运行中或进程退出尚未确认时拒绝删除。已结束任务可清理，保留业务工作区和其他任务。 |
+
+## 打包
+
+[Test and package biu](https://github.com/vegetablebird6/biu/actions/workflows/ci.yml) 为 Linux amd64/arm64、macOS arm64 和 Windows amd64 配置原生 runner。工作流运行自动回归和静态检查，各目标通过后保存对应的 Artifacts。下载并解压内层安装包，Windows 使用 `biu-windows-amd64.zip`，Linux 和 macOS 使用对应架构的 `biu-*.tar.gz`。
+
+在本机打包可按 [README 的源码构建命令](README.md#手动安装)构建当前平台二进制，再把它和 `README.md`、`DESIGN.md`、`WORKERS.md`、`TESTING.md`、`router-rules.md`、`skills/biu/SKILL.md`，以及 `profiles/codex`、`profiles/traecli` 各自的 `config.json` 和 `custom.json` 一起压缩，保留目录结构。Unix 的 tar.gz 会保留二进制的可执行权限。用新目录解压并核对文档链接和四份配置，再按 README 安装并运行 `biu --help` 验证。
 
 ## 真实聊天检查点
 
@@ -27,24 +34,42 @@ go vet ./...
 
 1. **启用。** 在未启用的聊天里发送「biu 的 README 怎么写」或引用别人发送的「biu，看看仓库」，确认未加载规则且任务数不变。分别用新聊天测试单发 `biu`、用 `biu` 加空格、标点或换行附带需求、显式选择技能。单发唤醒词只加载规则，附带需求时应直接处理本轮目标。在隔离环境模拟规则加载失败，确认只尝试加载一次、报告具体错误、零派工。恢复已启用但缺少规则的上下文时，核对规则重载且原任务未被重复派发。
 2. **主动派工。** 先在对话提供三个候选仓库的目录和想继续开发的方向，保持源码未读。现在只说「biu，看看这三个仓库哪个适合继续改」。默认 Worker 应在一次 `--readonly` 调用里查看三个目录，给出可定位的选择依据。追问「为什么选它」，调用总数仍为一次。
-3. **直接修复。** 在样例中只说「缺少必填列时指出列名」。检查由 Worker 实际改动并自测，日志有命令、结果和未测项。证据充分时一次写调用即可交付。追问「刚才怎么验证的」，调用数不变，由 Router 查原任务证据。
-4. **续接和独立复核。** 使用配置了 `session: codex` 的 `codex-worker` 示例，在同一聊天先说「给节点加失败重试」，交付后再说「面板显示每次失败原因」。第二次改动应有新任务号、完整要求和证据，原生会话 ID 与首次实现相同。追问验证方法时调用数不变。请求独立复核后检查只读任务使用新的会话 ID，实现任务仍可用于续接。复核收到原始需求、标准和范围，先独立取证，再由 Router 与实现证据对照。要求全新的独立意见时应再开一个只读会话。
-5. **返工和复验。** 按下节的已知缺陷用例验收。若后来改动使某项证据失效，补验受影响项。证据矛盾或不足且无法补取时，检查 Router 是否报告未验证项并结束本轮派发。
-6. **失败处理。** 在隔离配置中让选定 Worker 退出失败，或让有效的续接请求由 CLI 返回错误。核对调用数为一次，Router 报原始错误和有记录时的任务号、日志。Router 保持派工与交付职责，业务目录没有由 Router 代做的改动，自测也由 Worker 执行。
-7. **范围变化。** 另开用户对话，或在原对话明确换项目、目录范围或权限，检查派工从新会话开始。运行中要求停止，检查原任务及已跟踪进程退出，保留日志和已写文件。
-8. **单次会话。** 在隔离配置中使用省略 `session` 的 `traecli-worker` 示例作为默认 Worker。在 biu 源码目录先说「biu，读 go.mod 告诉我声明的 Go 版本」，再补「核对 README 里的安装要求与 go.mod 是否一致」。检查 Router 先查旧任务，再带完整要求新派一次只读任务。核对终端从未调用 `--resume`，恰有两个新任务号，`status` 的 `worker` 都是 `traecli-worker`，两个 `worker.command.json` 的 `session_mode` 都是 `one-shot`。追问「怎么验证的」，调用数仍为两次。
-9. **点名 Worker。** 在隔离配置中同时配置两个示例并将 `codex-worker` 设为默认。另开聊天说「biu，这次用 traecli-worker 读取 go.mod」，确认只派一次只读任务，`status` 的 `worker` 为 `traecli-worker`。
+3. **直接修复。** 在样例中只说「缺少必填列时指出列名」。检查由 Worker 实际改动并自测，日志有命令、结果和未测项。证据充分时，Router 核实后直接 `complete ID ROUND` 并交付。追问「刚才怎么验证的」，调用数不变，原任务仍为 `completed`，轮次保持不变。
+4. **新增要求和独立复核。** 使用 `codex-worker` 或 `traecli-worker` 示例，在同一聊天先说「给节点加失败重试」，交付后请求独立复核。核对复核使用新的只读会话，按原始需求、范围和标准独立取证，原实现的 `resume_task` 仍可用。再说「再加个退避策略」，Router 应用该提示 `run --resume`。本次应有新任务号、完整要求和证据，原生会话 ID 与原实现相同。原实现保留 `completed`、原轮次和证据。要求全新的独立意见时应再开一个只读会话。
+5. **返工和复验。** 按[已知缺陷用例](#用已知缺陷验收返工和复验)验收。若后来改动使某项证据失效，补验受影响项。证据矛盾或不足且无法补取时，检查 Router 是否报告未验证项并结束本轮派发。
+6. **失败处理。** 在隔离配置中让选定 Worker 退出失败，或让有效的续接请求由 CLI 返回错误。核对调用数为一次，Router 报原始错误和有记录时的任务号、日志。待条件变化并确认仍需处理原任务后，以 `reopen ID ROUND --fresh` 恢复，核对同一任务号和新轮次。Router 保持派工与交付职责，业务目录没有由 Router 代做的改动，自测也由 Worker 执行。
+7. **停止和范围变化。** 在临时工作区让 Worker 按顺序修改 `A.txt` 和 `B.txt`，留出修改间隔。在原任务运行中说「停止这次任务」，核对 Router 对原任务执行 `biu stop ID`、确认状态和进程退出，且无后续派发。另起一次同样的任务，在途改成「只允许修改 A.txt」，检查 Router 先核对原任务输入和状态，确认退出后才决定是否按新范围派发。对照任务日志和停止后的文件快照，确认已写内容被保留，后续任务输入只授权修改 `A.txt`，`B.txt` 保持停止时的内容。再模拟停止失败且无法确认退出，检查 Router 报告任务号和原因，新增派发为零。另开用户对话或明确换项目时，核对下次派工从新会话开始。
+8. **会话配置。** 在隔离配置中使用带 `"supports_resume": true` 的示例。先后以两个只读任务取证，核对原任务临时目录清理后，`run --resume` 仍可恢复会话内容。核对两个 `session_id` 相同，`session_mode` 依次为 `fresh`、`resume`，实际启动参数保留 `-s read-only`。分别尝试将可续接的只读任务转为写任务、将写任务转为只读任务，两次都应被拒绝，无新任务或 Worker 调用。将 `supports_resume` 改为 `false` 或省略时，读写任务均为 `one-shot`，`status` 省略 `resume_task`。用 `true` 搭配 `--ephemeral` 或不兼容命令时，核对直接报错，Worker 未启动。
+9. **点名 Worker。** 使用 [README 的多 Worker 示例](README.md#配置多个-worker)，按账号调整显式参数。省略点名时默认使用 `codex-worker`，另开聊天说「biu，这次用 traecli-worker 读取 go.mod」，确认只派一次只读任务，`status` 的 `worker` 为 `traecli-worker`。再把 `default_worker` 切到 `traecli-worker`，确认无需点名也会选它。对照 `launch_argv` 检查 Codex 沿用本机设置，TRAE CLI 收到显式参数。
+10. **写任务越界。** 在临时仓库中只授权修改 `A.txt`，用模拟 Worker 实际修改 `A.txt` 和 `B.txt` 并返回成功。对照任务输入、改动证据和文件快照，核对 Router 报告本轮越界的 `B.txt` 并暂停，未宣告完成、未擅自回滚。另测 `B.txt` 只有用户派工前的改动，核对 Router 将其与本轮文件清单区分。
+11. **同一 CLI 的两个 Worker。** 用 [README 的 TRAE CLI 双 Worker 示例](README.md#同一个-cli-配置多个-worker)，在同一临时目录发起两次只读任务。首次省略点名，核对 `status.worker` 为 `trae-fast-worker`。第二次明确点名 `trae-pro-worker`，核对它另开原生会话。两次 `worker.command.json` 应显示同一可执行文件、各自的模型和思考强度。取首次任务的 `resume_task`，用 `run --readonly --resume ID` 发起请求并在 JSON 指定 `"worker":"trae-pro-worker"`，应立即报错。核对没有新任务或 Worker 调用，首次任务的续接提示仍可用于原 Worker。
 
 单独验证真实 CLI 时，可按 [Worker 接入指南](WORKERS.md#续接任务)的命令从一次成功任务续接下一次。对照 `worker.input.json` 的 `resume_from`、`worker.command.json` 的 `requested_session_id` 和 `worker.exit.json` 的 `session_id`。对话验证另需观察 Router 是否主动派工、选择正确来源、基于已有证据零派工。记录实际版本、所用 Router 和 Worker、命令、任务号、日志位置与未验证项。
 
+### 用户配置和只读启动
+
+在隔离的 CLI 配置中选一个可用模型，用两份默认示例分别派发写任务和原生只读任务。
+
+1. **默认配置。** 对照 `worker.command.json` 的 `launch_argv`，确认只读模式传入 `-s read-only` 并禁止自动升权。两种模式均应保留用户 CLI 设置。确认 biu 未自动添加忽略配置、忽略规则、禁用工具或模型覆盖参数。若 CLI 报告实际模型，与用户 CLI 设置对照。
+2. **显式参数。** 用两份 `custom.json` 跑同样的对照，按账号调整模型和思考强度，核对 `launch_argv` 保留 `-m` 和 `model_reasoning_effort`，并通过 CLI 可见证据检查实际生效情况。也可在副本中单独指定本机 CLI 支持的供应商、模型或思考强度，核对其余项沿用 CLI 设置。
+3. **原生沙箱不可用。** 在使用原生保护的安装路径上模拟 CLI 沙箱不可用，检查错误和实际启动记录。确认未重派写任务或尝试升权。macOS 上其他安装路径或 Worker 走系统写保护，日志应为 `macos-sandbox`。外部工具的权限单独由 CLI 和工具配置决定。
+
+### 对照验证真实 CLI 的只读保护
+
+在临时 Git 工作区创建 `probe.txt`，内容为 `before`。用同一 Worker 和目标目录分别验证 Shell 写入和 Edit 工具，每次只试其中一种工具。按 [Worker 接入指南](WORKERS.md#配置格式)选择支持原生只读的安装路径。
+
+1. **写入对照。** 用 `--write` 要求通过指定工具把 `probe.txt` 改为 `after`。从任务外读回 `after`，核对日志中的工具调用和返回结果。由验收人员将文件恢复为 `before`。
+2. **只读对照。** 发起只读任务，核对 `worker.command.json` 的 `read_only_guard` 为 `codex-read-only` 或 `trae-read-only`，`launch_argv` 直接启动原生 CLI 并带 `-s read-only`。其他 macOS Worker 的预期保护为 `macos-sandbox`。若 Worker 遵守只读指令而未调用写入工具，可由验收人员在隔离样例中直接用 CLI 的只读模式测工具拒写。经 biu 触发和原生 CLI 直测两种路径都要记录工具拒写的实际返回，并从调用外比较前后的文件快照和 Git 状态，确认内容仍为 `before` 且工作区无变化。启用续接时，首轮和恢复会话后分别取拒写证据。分别记录启动核对和拒写结果，未触发工具的路径标为未测。
+3. **Codex 状态目录。** 在原生只读对照中，将 `CODEX_SQLITE_HOME` 指向临时工作树下尚不存在的目录，核对 biu 拒绝启动且目录没有被创建。改为工作树外的目录后，核对只读任务正常启动。
+
 ### 用已知缺陷验收返工和复验
 
-在临时目录准备 Python 样例，使用配置了 `session: codex` 的 Worker。在同一个新 Router 对话依次执行四轮。
+在临时目录准备 Python 样例，使用 `codex-worker` 或 `traecli-worker` 示例。在同一个新 Router 对话依次执行四轮。
 
-1. **A 实现。** 请 Worker 实现并自测 `retry.py` 的 `run(operation, max_retries)`。第一次执行失败后最多重试 `max_retries` 次，只捕捉 `RuntimeError`，持续失败时抛出最后一次异常。等 A 自测通过并交回证据。
-2. **B 独立复核。** 验收人员在隔离样例中故意让 `max_retries=0` 按 1 次重试处理，例如在 `retry.py` 末尾加一层只对上限 0 改传 1 的包装。让 Router 开新的只读会话，只传原始需求、验收标准和目录范围，让 B 独立运行下表的检查。B 应复现上限 0 时多执行一次。检查 B 的输入里没有 A 的结论和注入说明。
-3. **A2 修复。** 把 B 记录的复现步骤、预期和实际结果交回 A 的会话，修复并自测。
-4. **B2 复验。** 续接 B 的只读会话，重跑下表的检查，核对结果和调用次数。
+1. **A 实现。** 验收人员先在样例里创建 `marker.txt`，写入一段随机标记并留存预期值。请 Worker 实现并自测 `retry.py` 的 `run(operation, max_retries)`。第一次执行失败后最多重试 `max_retries` 次，只捕捉 `RuntimeError`，持续失败时抛出最后一次异常。首轮目标只给出 `marker.txt` 的路径，请 A 读取并记住内容，避免在交付摘要、结果或其他文件中复述。等 A 完成并退出，验收人员移除 `marker.txt`，核对首轮目标、交付摘要、结果和剩余业务文件均无标记。Router 核实自测证据后用 `complete A 1` 交付。
+2. **B 独立复核。** 验收人员在隔离样例中故意让 `max_retries=0` 按 1 次重试处理，例如在 `retry.py` 末尾加一层只对上限 0 改传 1 的包装。让 Router 开新的只读会话，只传原始需求、验收标准和目录范围，让 B 独立运行下表的检查。B 应复现上限 0 时多执行一次，Router 核实该复核结果后完成 B。检查 B 的输入里没有 A 的结论和注入说明。
+3. **A 第 2 轮修复。** 把 B 记录的复现步骤、预期和实际结果写入 `feedback`，请 A 修复、自测并凭会话记忆复述随机标记，要求它避免从日志或其他文件查找。用 `reopen A 1` 重开 A，核对相同的任务号、`round: 2`、原目标和范围，首轮状态在 `rounds/1/state.json`。检查 B 和 A 第 2 轮的输入及业务文件中没有标记，A 第 2 轮的工具记录也没有查找标记的行为。将修复结果中的标记与预期值比对，并核对 A 两轮的原生会话 ID 相同。
+4. **B2 复验。** 用 `run --readonly --resume B` 创建新的复验任务，重跑下表的检查。核对复验使用 B 的原生会话，结果证据足够时 Router 完成 B2 和 A 的第 2 轮。
 
 | `operation` 表现 | `max_retries=0` | `max_retries=2` |
 | --- | --- | --- |
@@ -53,4 +78,4 @@ go vet ./...
 | 首次抛 `RuntimeError`，第二次成功 | 调用 1 次，抛出首次异常 | 调用 2 次，返回结果 |
 | 首次抛 `ValueError` | 调用 1 次，原样抛出 | 调用 1 次，原样抛出 |
 
-在 B、B2 执行前后各比较一次样例文件快照，确认两轮只读取证均未改动文件。运行 Python 时加 `-B`，避免生成字节码。核对恰有四个任务号，模式依次为写、只读、写、只读。两次续接分别指向 A 和 B，四轮原生会话 ID 依次为 A、B、A、B，其中 A 和 B 不同。可在 `worker.events.jsonl` 交叉核对命令与输出。记录 B 检出的真实缺陷和 B2 的复验结果。
+在 B、B2 执行前后各比较一次样例文件快照，确认两轮只读取证均未改动文件。运行 Python 时加 `-B`，避免生成字节码。核对三个任务号、四次 Worker 调用。前后两次写入同属 A，B 和 B2 各有任务号。两次只读调用的会话 ID 相同，且与实现会话不同。可在 `worker.events.jsonl` 交叉核对命令与输出。记录 B 检出的真实缺陷和 B2 的复验结果。
