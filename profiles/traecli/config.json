@@ -1,8 +1,8 @@
 {
-  "default_worker": "traecli",
+  "default_worker": "traecli-worker",
   "workers": [
     {
-      "name": "traecli",
+      "name": "traecli-worker",
       "command": [
         "traecli",
         "exec",
