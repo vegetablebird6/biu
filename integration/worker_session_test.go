@@ -18,10 +18,10 @@ import (
 	"biu/internal/worker"
 )
 
-const fakeCodexDelivery = `{"summary":"finished fixture","evidence":["verified fixture result"],"untested":[]}`
-const fakeReviewDelivery = `{"summary":"reproduced the defect","evidence":["cat answer.txt expected fixed, actual broken"],"untested":[]}`
-const fakeRepairDelivery = `{"summary":"corrected answer.txt","evidence":["cat answer.txt returned fixed after changing it"],"untested":[]}`
-const fakeRecheckDelivery = `{"summary":"independently verified the correction","evidence":["cat answer.txt returned fixed in readonly review"],"untested":[]}`
+const fakeCodexDelivery = "Finished the fixture.\nVerified the fixture result."
+const fakeReviewDelivery = "Reproduced the defect.\ncat answer.txt expected fixed, actual broken."
+const fakeRepairDelivery = "Corrected answer.txt.\ncat answer.txt returned fixed after changing it."
+const fakeRecheckDelivery = "Independently verified the correction.\ncat answer.txt returned fixed in readonly review."
 
 func configureFakeCodex(t *testing.T, f fixture, ephemeral bool) {
 	t.Helper()
@@ -111,14 +111,10 @@ func checkCodexTask(t *testing.T, s taskStatus, requested string) codexInvocatio
 		exit.Usage.InputTokens != 4100 || exit.Usage.CachedInputTokens != 3200 || exit.Usage.OutputTokens != 55 {
 		t.Fatalf("unexpected exit record: %+v", exit)
 	}
-	if s.Result == nil || s.Result.Summary == "" || len(s.Result.Evidence) == 0 {
+	if s.Result == nil || s.Result.Text == "" {
 		t.Fatalf("missing native result: %+v", s)
 	}
-	result, err := os.ReadFile(filepath.Join(s.LogDir, "worker.stdout.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), "```json\n"+string(result)+"```\n")
+	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), s.Result.Text)
 	call := sessionMode
 	if requested != "" {
 		call += " " + requested
@@ -170,7 +166,7 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldEvidence := filepath.Join(original.LogDir, "worker.stdout.json")
+	oldEvidence := filepath.Join(original.LogDir, "worker.stdout.log")
 
 	t.Setenv("BIU_TEST_CODEX_MODE", "review")
 	review := f.command(`{"goal":"independently check the implementation"}`, "--wait", "run", "--readonly")
@@ -191,7 +187,7 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	if after := f.command("", "status", review); after != reviewStatus {
 		t.Fatalf("readonly-to-write resume changed the review source: before=%s after=%s", reviewStatus, after)
 	}
-	defectLog := filepath.Join(reviewer.LogDir, "worker.stdout.json")
+	defectLog := filepath.Join(reviewer.LogDir, "worker.stdout.log")
 	assertFile(t, defectLog, fakeReviewDelivery+"\n")
 	feedback := "Reproduce with cat answer.txt. Expected fixed, actual broken. Modify only answer.txt and retest. Evidence: " + defectLog
 	t.Setenv("BIU_TEST_CODEX_MODE", "repair")
@@ -207,7 +203,7 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 		t.Fatalf("repair lost its full goal, evidence, or original task: %+v, %+v", fixed, input)
 	}
 	assertFile(t, filepath.Join(f.project, "answer.txt"), "fixed")
-	assertFile(t, filepath.Join(fixed.LogDir, "worker.stdout.json"), fakeRepairDelivery+"\n")
+	assertFile(t, filepath.Join(fixed.LogDir, "worker.stdout.log"), fakeRepairDelivery+"\n")
 	f.command("", "complete", implementation, "2")
 
 	t.Setenv("BIU_TEST_CODEX_MODE", "recheck")
@@ -217,7 +213,7 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	if checked.ResumeFrom != review || f.input(checked).ResumeFrom != review {
 		t.Fatalf("review continuation selected the wrong history: %+v", checked)
 	}
-	assertFile(t, filepath.Join(checked.LogDir, "worker.stdout.json"), fakeRecheckDelivery+"\n")
+	assertFile(t, filepath.Join(checked.LogDir, "worker.stdout.log"), fakeRecheckDelivery+"\n")
 	if len(f.taskIDs()) != 3 || len(map[string]bool{implementation: true, review: true, recheck: true}) != 3 {
 		t.Fatalf("expected one task for the implementation and separate review calls, got %v", f.taskIDs())
 	}
@@ -269,7 +265,7 @@ func testNativeReadonlyCLI(t *testing.T, binary string) {
 			writeTestFile(filepath.Join(f.project, "answer.txt"), "original")
 			f.setConfig([]string{alias, "exec", "-s", "{sandbox}", "-"}, 0)
 			s := f.state(f.command(initialGoal, "--wait", "run", "--readonly"))
-			if s.Status != "succeeded" || s.Result == nil || s.Result.Summary != "finished fixture" {
+			if s.Status != "succeeded" || s.Result == nil || s.Result.Text != fakeCodexDelivery+"\n" {
 				t.Fatalf("native readonly result: %+v", s)
 			}
 			var cmd codexInvocation
@@ -323,10 +319,10 @@ func testCodexSessionFailure(t *testing.T, binary string) {
 		})
 	}
 
-	t.Run("invalid delivery cannot become a usable native session", func(t *testing.T) {
+	t.Run("empty delivery cannot become a usable native session", func(t *testing.T) {
 		f := newFixture(t, binary, "pass")
 		configureFakeCodex(t, f, false)
-		t.Setenv("BIU_TEST_CODEX_MODE", "invalid-delivery")
+		t.Setenv("BIU_TEST_CODEX_MODE", "empty-delivery")
 		f.reject(initialGoal, "", "--wait", "run", "--write")
 		s := f.onlyTask()
 		if s.Status != "failed" || s.SessionID != "" {
@@ -585,9 +581,9 @@ func TestCodexWorkerHelper(t *testing.T) {
 		fmt.Println(`{"type":"error","message":"reconnecting"}`)
 		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":4100,"cached_input_tokens":3200,"output_tokens":55}}`)
 	}
-	reply := "```json\n" + delivery + "\n```\n"
-	if mode == "invalid-delivery" {
-		reply = "{}\n"
+	reply := delivery + "\n"
+	if mode == "empty-delivery" {
+		reply = " \t\n"
 	}
 	if err := os.WriteFile(args[slices.Index(args, "-o")+1], []byte(reply), 0600); err != nil {
 		panic(err)

@@ -20,8 +20,10 @@ type taskStatus struct {
 	SessionID    string   `json:"session_id"`
 	Reason       string   `json:"reason,omitempty"`
 	Result       *struct {
-		Summary            string
-		Evidence, Untested []string
+		Text     string   `json:"text"`
+		Summary  string   `json:"summary"`
+		Evidence []string `json:"evidence"`
+		Untested []string `json:"untested"`
 	}
 }
 

@@ -39,7 +39,7 @@ func testDeleteTask(t *testing.T, binary string) {
 		t.Fatal(err)
 	}
 	f.reject("", "worker is still running or exiting", "delete", id)
-	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
+	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), workerDelivery+"\n")
 	if err := workerLock.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func testDeleteTask(t *testing.T, binary string) {
 	if err := os.WriteFile(statePath, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
+	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), workerDelivery+"\n")
 	if got := f.command("", "delete", id); got != "deleted" {
 		t.Fatalf("delete returned %q", got)
 	}

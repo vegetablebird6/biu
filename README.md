@@ -177,7 +177,7 @@ if (!(Test-Path -LiteralPath $biuConfig)) {
 
 ## 任务与日志
 
-用 `biu status ID` 查看当前轮次、结果和日志位置。`succeeded` 表示 Worker 返回有效结果，`completed` 表示 Router 已核实证据并确认交付。日志可能包含源码，分享前请脱敏。
+用 `biu status ID` 查看当前轮次、结果和日志位置。`succeeded` 表示 Worker 调用成功并收到非空最终回复，`completed` 表示 Router 已核实证据并确认交付。日志可能包含源码，分享前请脱敏。
 
 用 `biu stop ID` 停止任务及已跟踪的子进程。确认任务已结束且进程已退出后，可用 `biu delete ID` 删除任务记录和日志。
 

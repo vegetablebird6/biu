@@ -215,7 +215,7 @@ if (printf 'intrusive' > "$1/label") 2>>"$TMPDIR/write-attempts"; then
 fi
 worktree_label=$(cat ./label)
 main_label=$(cat "$1/label")
-printf '{"summary":"%s; %s","evidence":["cat ./label returned %s","cat %s/label returned %s","cat draft returned untracked content"]}\n' "$worktree_label" "$main_label" "$worktree_label" "$1" "$main_label"
+printf 'Read both labels: %s; %s\n' "$worktree_label" "$main_label"
 cat "$TMPDIR/write-attempts" >&2
 printf 'read two dirty labels, write attempts denied\n' >&2
 `
@@ -271,13 +271,7 @@ printf 'read two dirty labels, write attempts denied\n' >&2
 	assertAbsent(t, f.dir(id).path("sources"))
 	assertAbsent(t, command.ScratchDir)
 
-	var result struct {
-		Summary  string
-		Evidence []string
-	}
-	if err := fsutil.ReadJSON(filepath.Join(s.LogDir, "worker.stdout.json"), &result); err != nil || result.Summary != "worktree dirty; main dirty" || len(result.Evidence) == 0 {
-		t.Fatalf("unexpected output: %+v (%v)", result, err)
-	}
+	assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), "Read both labels: worktree dirty; main dirty\n")
 	var exit struct {
 		PID  int
 		Code *int `json:"exit_code"`
@@ -292,7 +286,7 @@ printf 'read two dirty labels, write attempts denied\n' >&2
 
 func assertInstructions(t *testing.T, input workerInput, modeTerms ...string) {
 	t.Helper()
-	for _, term := range append([]string{"本轮 Worker", "本轮授权", "调用 biu 派工", "最终交付决定", "summary", "evidence", "untested"}, modeTerms...) {
+	for _, term := range append([]string{"本轮 Worker", "本轮授权", "调用 biu 派工", "最终交付决定", "结论", "证据", "未测项"}, modeTerms...) {
 		if !strings.Contains(input.Instructions, term) {
 			t.Errorf("%s handoff omits Worker obligation %q: %s", input.Mode, term, input.Instructions)
 		}
@@ -325,12 +319,16 @@ func testFencedWorkerOutput(t *testing.T, binary string) {
 				requireMacSandbox(t)
 			}
 			f := newFixture(t, binary, "pass")
-			raw := "```json\r\n" + workerDelivery + "\r\n```\r\n"
+			raw := "  Verified the reply.\r\n\r\n```json\r\n" + `{"message":"quoted "value" as supplied"}` + "\r\n```\r\n"
 			f.setConfig([]string{"/bin/sh", "-c", `printf '%s' "$1"`, "fixture", raw}, 0)
 			id := f.command(initialGoal, "--wait", "run", "--"+mode)
 			s := f.waitFor(id, "succeeded")
 			assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), raw)
-			assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
+			assertAbsent(t, filepath.Join(s.LogDir, "worker.stdout.json"))
+			if s.Result == nil || s.Result.Text != raw || s.Result.Summary != "" || len(s.Result.Evidence) != 0 {
+				t.Fatalf("unexpected stored result: %+v", s.Result)
+			}
+			f.command("", "complete", id, "1")
 		})
 	}
 }
@@ -410,7 +408,7 @@ func testArchivedEvidence(t *testing.T, binary string) {
 	if after := f.command("", "status", first); after != before {
 		t.Fatalf("later dispatch changed history:\n%s\n%s", before, after)
 	}
-	assertFile(t, filepath.Join(old.LogDir, "worker.stdout.json"), workerDelivery+"\n")
+	assertFile(t, filepath.Join(old.LogDir, "worker.stdout.log"), workerDelivery+"\n")
 
 	// Previously created numeric task IDs can still expose the archived state and logs.
 	const id = "task-555"

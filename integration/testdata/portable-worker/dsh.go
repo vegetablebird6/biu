@@ -69,15 +69,8 @@ func runDSH(args []string) error {
 	if request.Feedback != "" {
 		summary = request.Feedback
 	}
-	delivery, err := json.Marshal(map[string]any{
-		"summary":  summary,
-		"evidence": []string{"checked answer.txt"},
-	})
-	if err != nil {
-		return err
-	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"type": "final", "sessionId": finalSession,
-		"reason": map[string]string{"kind": reason}, "text": string(delivery),
+		"reason": map[string]string{"kind": reason}, "text": summary,
 	})
 }

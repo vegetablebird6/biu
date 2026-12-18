@@ -182,7 +182,7 @@ func reopenTask(home, id string, round int, fresh bool, in io.Reader) (task, err
 		h := handoff{request: request{Goal: goal, Worker: selected.Name, Repositories: next.Repositories},
 			TaskID: id, Round: next.Round, Feedback: feedback, Mode: next.Mode,
 			ResumeFrom: next.ResumeFrom, ResumeRound: next.ResumeRound,
-			Instructions: workerInstructions(next.Mode, true) + "按 feedback 的本轮授权返工。历史反馈和摘要供定位。"}
+			Instructions: workerInstructions(next.Mode, true) + "按 feedback 的本轮授权返工。历史反馈和交付记录供定位。"}
 		if err := t.prepareReopen(prior, job, h); err != nil {
 			return false, err
 		}
@@ -232,7 +232,14 @@ func (t task) reopenGoal(prior state) (string, error) {
 			return "", err
 		}
 	}
-	if latest.Result != nil {
+	if latest.Result != nil && latest.Result.Text != "" {
+		const excerptLimit = 1000
+		text := latest.Result.Text
+		if runes := []rune(text); len(runes) > excerptLimit {
+			text = string(runes[:excerptLimit]) + "…"
+		}
+		fmt.Fprintf(&goal, "\n\n第 %d 轮交付摘录\n%s", latest.round(), text)
+	} else if latest.Result != nil {
 		fmt.Fprintf(&goal, "\n\n第 %d 轮交付摘要\n%s", latest.round(), latest.Result.Summary)
 	}
 	if prior.Reason != "" {

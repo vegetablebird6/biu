@@ -36,12 +36,12 @@ func workerInstructions(mode string, resume bool) string {
 	if mode == worker.ModeReadonly {
 		text += "只在 repositories 列出的目录内取证，以第一项作为工作目录。不得写入仓库或改动 Git 状态。"
 	} else {
-		text += "只在当前开发目录修改并自测，保留已有无关改动。在 evidence 中列出本轮实际改动的全部文件及可定位的改动依据，无改动时明确说明，并区分用户已有改动。"
+		text += "只在当前开发目录修改并自测，保留已有无关改动。列出本轮实际改动的全部文件及可定位的改动依据，无改动时明确说明，并区分用户已有改动。"
 	}
 	if resume {
 		text += "本轮完整要求优先于先前会话中的要求，先前授权不会扩展本轮权限。"
 	}
-	return text + "最终只输出 JSON。summary 为非空结论，evidence 为非空字符串数组，列出可定位的文件与观察，或实际执行的命令与结果。区分实测和推断，在可选的 untested 字符串数组中写清未测项。"
+	return text + "最终回复写清结论和证据，列出可定位的文件与观察，或实际执行的命令与结果。区分实测和推断，说明未测项。"
 }
 
 func runWorker(t task, home string, ack *os.File) error {
@@ -175,7 +175,7 @@ func (t task) dispatch(job workerDispatch, s state, h handoff, home string, ack 
 		argv = plan.Argv
 		roleEnv, unsetEnv = plan.Env, plan.UnsetEnv
 		if plan.Trae {
-			h.Instructions += "如果 goal 给出具体文件，第一步用 TRAE 内置 Read 打开它的完整绝对路径。若只给了相对路径，从 repositories 中对应的目录解析。Glob 无匹配不能证明文件不存在。无法读取目标时，在 summary 或 untested 写清已尝试的路径和证据缺口，不向相邻项目猜测。"
+			h.Instructions += "如果 goal 给出具体文件，第一步用 TRAE 内置 Read 打开它的完整绝对路径。若只给了相对路径，从 repositories 中对应的目录解析。Glob 无匹配不能证明文件不存在。无法读取目标时，在最终回复中写清已尝试的路径和证据缺口，不向相邻项目猜测。"
 			if err := fsutil.WriteJSON(logs.path("worker.input.json"), h); err != nil {
 				return err
 			}
@@ -234,7 +234,7 @@ func (t task) runRole(argv []string, cwd, scratch string, logs task, h handoff, 
 	if err != nil {
 		return roleOutput{}, err
 	}
-	stdoutPath := logs.path("worker.stdout.json")
+	stdoutPath := logs.path("worker.stdout.log")
 	streamPath := stdoutPath
 	if session != nil {
 		streamPath = session.Events
@@ -341,7 +341,6 @@ func (t task) runRole(argv []string, cwd, scratch string, logs task, h handoff, 
 	}
 	exitRecord["exit_code"] = exitCode
 	clearErr := t.clearRolePID()
-	// Windows cannot replace the one-shot output while the writer is open.
 	closeErr := stdout.Close()
 	stdout = nil
 	var output roleOutput
@@ -358,15 +357,6 @@ func (t task) runRole(argv []string, cwd, scratch string, logs task, h handoff, 
 	logErr := fsutil.WriteJSON(exitPath, exitRecord)
 	if err := errors.Join(roleErr, clearErr, logErr); err != nil {
 		return roleOutput{}, err
-	}
-	if payload := worker.FencedJSON(output.raw); payload != nil {
-		if err := fsutil.WriteAtomic(logs.path("worker.stdout.log"), output.raw); err != nil {
-			return roleOutput{}, err
-		}
-		if err := fsutil.WriteAtomic(stdoutPath, payload); err != nil {
-			return roleOutput{}, err
-		}
-		output.raw = payload
 	}
 	return output, nil
 }

@@ -49,7 +49,7 @@ func run() error {
 	}
 	switch request.Goal {
 	case "fenced delivery":
-		_, err := fmt.Print("```json\r\n" + `{"summary":"processed fenced delivery","evidence":["validated original reply"]}` + "\r\n```\r\n")
+		_, err := fmt.Print("```json\r\n" + `{"message":"literal "quotes" in the example"}` + "\r\n```\r\n")
 		return err
 	case "read only":
 		if _, err := os.ReadFile("answer.txt"); err != nil {
@@ -75,13 +75,6 @@ func run() error {
 			return err
 		}
 	}
-	delivery, err := json.Marshal(map[string]any{
-		"summary":  request.Goal,
-		"evidence": []string{"answer.txt"},
-	})
-	if err != nil {
-		return err
-	}
 	fmt.Fprintln(os.Stderr, "portable worker")
 	if output := slices.Index(os.Args, "-o"); output >= 0 {
 		if resume := slices.Index(os.Args, "resume"); resume >= 0 && os.Args[resume+1] != session {
@@ -89,8 +82,8 @@ func run() error {
 		}
 		fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", session)
 		fmt.Println(`{"type":"turn.completed"}`)
-		return os.WriteFile(os.Args[output+1], delivery, 0600)
+		return os.WriteFile(os.Args[output+1], []byte(request.Goal), 0600)
 	}
-	_, err = fmt.Println(string(delivery))
+	_, err := fmt.Println(request.Goal)
 	return err
 }

@@ -280,7 +280,7 @@ func (f dshFixture) status(id string) portableStatus {
 
 func (f dshFixture) checkRound(s portableStatus, requested, permission, summary string, want dshUsage) {
 	f.t.Helper()
-	if s.Status != "succeeded" || s.SessionID != dshSession || s.ResumeTask != s.TaskID || s.Result == nil || s.Result.Summary != summary {
+	if s.Status != "succeeded" || s.SessionID != dshSession || s.ResumeTask != s.TaskID || s.Result == nil || s.Result.Text != summary {
 		f.t.Fatalf("unexpected DSH task result: %+v", s)
 	}
 	var cmd struct {
@@ -303,7 +303,7 @@ func (f dshFixture) checkRound(s portableStatus, requested, permission, summary 
 		f.t.Fatalf("DSH read-only execution lacked the native guard: %+v", cmd)
 	}
 	assertPortableFile(f.t, filepath.Join(s.LogDir, "worker.events.jsonl"), `"type":"status"`)
-	assertPortableFile(f.t, filepath.Join(s.LogDir, "worker.stdout.json"), summary)
+	assertPortableFile(f.t, filepath.Join(s.LogDir, "worker.stdout.log"), summary)
 	f.checkUsage(s.LogDir, want)
 }
 

@@ -105,7 +105,7 @@ func TestPortableCLI(t *testing.T) {
 	}
 	singleID := strings.TrimSpace(stdout)
 	single := status(singleID)
-	if single.Status != "succeeded" || single.ResumeTask != "" || single.Result == nil || single.Result.Summary != goal {
+	if single.Status != "succeeded" || single.ResumeTask != "" || single.Result == nil || single.Result.Text != goal+"\n" {
 		t.Fatalf("one-shot result: %+v", single)
 	}
 	assertPortableFile(t, filepath.Join(project, "answer.txt"), goal)
@@ -121,20 +121,16 @@ func TestPortableCLI(t *testing.T) {
 		}
 		assertPortableFile(t, filepath.Join(project, "answer.txt"), goal)
 	}
+	const payload = `{"message":"literal "quotes" in the example"}`
+	const fencedText = "```json\r\n" + payload + "\r\n```\r\n"
 	fencedID := invoke("fenced delivery", "--wait", "run", "--write")
 	fenced := status(fencedID)
-	if fenced.Status != "succeeded" || fenced.ResumeTask != "" || fenced.Result == nil || fenced.Result.Summary != "processed fenced delivery" {
+	if fenced.Status != "succeeded" || fenced.ResumeTask != "" || fenced.Result == nil || fenced.Result.Text != fencedText {
 		t.Fatalf("one-shot fenced result: %+v", fenced)
 	}
-	const payload = `{"summary":"processed fenced delivery","evidence":["validated original reply"]}`
-	for name, want := range map[string]string{
-		"worker.stdout.json": payload + "\n",
-		"worker.stdout.log":  "```json\r\n" + payload + "\r\n```\r\n",
-	} {
-		raw, err := os.ReadFile(filepath.Join(fenced.LogDir, name))
-		if err != nil || string(raw) != want {
-			t.Fatalf("%s: got %q, want %q (%v)", name, raw, want, err)
-		}
+	raw, err := os.ReadFile(filepath.Join(fenced.LogDir, "worker.stdout.log"))
+	if err != nil || string(raw) != fencedText {
+		t.Fatalf("worker stdout: got %q, want %q (%v)", raw, fencedText, err)
 	}
 
 	start := func(input string, args ...string) string {
@@ -171,8 +167,8 @@ func TestPortableCLI(t *testing.T) {
 		fallback.ResumeFrom != "" || fallback.SessionID != "" || fallback.LogDir != filepath.Join(fenced.LogDir, "rounds", "2") {
 		t.Fatalf("one-shot reopen did not preserve the task with a new dispatch: %+v", fallback)
 	}
-	assertPortableFile(t, filepath.Join(fenced.LogDir, "rounds", "1", "state.json"), "processed fenced delivery")
-	assertPortableFile(t, filepath.Join(fenced.LogDir, "worker.stdout.json"), payload)
+	assertPortableFile(t, filepath.Join(fenced.LogDir, "rounds", "1", "state.json"), "literal")
+	assertPortableFile(t, filepath.Join(fenced.LogDir, "worker.stdout.log"), payload)
 
 	const firstGoal = "给节点加失败重试"
 	const followUpGoal = "给节点加失败重试，并增加退避策略"
@@ -199,10 +195,10 @@ func TestPortableCLI(t *testing.T) {
 		t.Fatalf("resumed result: %+v (source %+v)", second, first)
 	}
 	if source := status(firstID); source.ResumeTask != "" || source.SessionID != first.SessionID ||
-		source.Status != "completed" || source.Result == nil || source.Result.Summary != firstGoal || source.LogDir != first.LogDir {
+		source.Status != "completed" || source.Result == nil || source.Result.Text != firstGoal || source.LogDir != first.LogDir {
 		t.Fatalf("status for consumed source after successful resume: %+v", source)
 	}
-	assertPortableFile(t, filepath.Join(first.LogDir, "worker.stdout.json"), firstGoal)
+	assertPortableFile(t, filepath.Join(first.LogDir, "worker.stdout.log"), firstGoal)
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.events.jsonl"), first.SessionID)
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.input.json"), followUpGoal)
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.command.json"), first.SessionID)

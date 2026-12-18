@@ -26,7 +26,7 @@ import (
 )
 
 const initialGoal = `{"goal":"make answer.txt correct and test it"}`
-const workerDelivery = `{"summary":"wrote answer.txt","evidence":["read back expected contents"],"untested":[]}`
+const workerDelivery = "Wrote answer.txt.\nVerified by reading back the expected contents."
 
 var testTaskID = regexp.MustCompile("^task-[0-9]+$")
 
@@ -57,13 +57,14 @@ func TestRun(t *testing.T) {
 		requireMacSandbox(t)
 		testReadonlyWriteConcurrency(t, binary)
 	})
-	t.Run("fenced delivery preserves raw output", func(t *testing.T) { testFencedWorkerOutput(t, binary) })
+	t.Run("delivery preserves a fenced JSON example", func(t *testing.T) { testFencedWorkerOutput(t, binary) })
 	t.Run("native sessions remain separate for implementation and review", func(t *testing.T) {
 		requireMacSandbox(t)
 		testCodexSeparateSessions(t, binary)
 	})
 	t.Run("reopen rejects invalid and stale changes", func(t *testing.T) { testRoundConflicts(t, binary) })
 	t.Run("reopen resumes once and recovers explicitly", func(t *testing.T) { testReopenFailure(t, binary) })
+	t.Run("fresh reopen includes previous delivery context", func(t *testing.T) { testFreshReopenContext(t, binary) })
 	t.Run("reopen after disabling resume requires fresh", func(t *testing.T) { testReopenWithoutResumeSupport(t, binary) })
 	t.Run("reopen recovers interrupted preparation", func(t *testing.T) { testInterruptedReopen(t, binary) })
 	t.Run("compatible Worker uses macOS readonly protection", func(t *testing.T) {
@@ -192,7 +193,7 @@ func TestRun(t *testing.T) {
 		if s.TaskID != id || s.Mode != "write" || s.Status != "succeeded" || s.Worker != "test" ||
 			s.WorkDir != f.project || !slices.Equal(s.Repositories, []string{f.project}) ||
 			s.ResumeFrom != "" || s.SessionID != "" || s.Result == nil ||
-			s.Result.Summary != "wrote answer.txt" || !slices.Equal(s.Result.Evidence, []string{"read back expected contents"}) {
+			s.Result.Text != workerDelivery+"\n" {
 			t.Fatalf("unexpected status: %+v", s)
 		}
 		input := f.input(s)
@@ -203,7 +204,7 @@ func TestRun(t *testing.T) {
 		}
 		assertInstructions(t, input, "当前开发目录", "修改并自测", "本轮实际改动的全部文件", "可定位的改动依据", "无改动时明确说明", "区分用户已有改动")
 		assertFile(t, filepath.Join(f.project, "answer.txt"), "fixed")
-		assertFile(t, filepath.Join(s.LogDir, "worker.stdout.json"), workerDelivery+"\n")
+		assertFile(t, filepath.Join(s.LogDir, "worker.stdout.log"), workerDelivery+"\n")
 		assertFile(t, filepath.Join(s.LogDir, "worker.stderr.log"), "tested answer.txt\n")
 		var exit workerExit
 		if err := fsutil.ReadJSON(filepath.Join(s.LogDir, "worker.exit.json"), &exit); err != nil || exit.Code == nil || *exit.Code != 0 {
@@ -236,16 +237,12 @@ func TestRun(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid delivery fails even after exit zero", func(t *testing.T) {
-		for _, raw := range []string{
-			"{}", `{"summary":"answer","evidence":[]}`, `{"summary":"answer","evidence":["x"," "]}`,
-			`{"summary":"answer","evidence":"x"}`, `{"summary":" ","evidence":["x"]}`,
-			`{"summary":"answer","evidence":["x"],"untested":[true]}`, workerDelivery + "\n{}",
-		} {
+	t.Run("empty delivery fails even after exit zero", func(t *testing.T) {
+		for _, raw := range []string{"", " \t\n　"} {
 			t.Run(raw, func(t *testing.T) {
 				f := newFixture(t, binary, "pass")
 				f.setConfig([]string{"/bin/sh", "-c", `printf '%s' "$1"`, "fixture", raw}, 0)
-				f.reject(initialGoal, "", "--wait", "run", "--write")
+				f.reject(initialGoal, "worker result is empty", "--wait", "run", "--write")
 				s := f.onlyTask()
 				if s.Status != "failed" || s.Result != nil || s.Reason == "" {
 					t.Fatal(s)
@@ -601,7 +598,7 @@ func TestRoleHelper(t *testing.T) {
 		if _, err := os.Stat(input.Repositories[0]); err != nil {
 			panic(err)
 		}
-		fmt.Println(`{"summary":"inspected repository","evidence":["stat confirmed the first directory"]}`)
+		fmt.Println("Inspected the repository. stat confirmed the first directory.")
 	case "write":
 		writeTestFile("answer.txt", "fixed")
 		if contents, err := os.ReadFile("answer.txt"); err != nil || string(contents) != "fixed" {

@@ -174,7 +174,7 @@ printf '%s\n' '{"goal":"在当前目录把 answer.txt 的内容改为一行 done
 
 ### 完成与返工
 
-`succeeded` 表示 Worker 返回有效结果。Router 对照原目标、授权和验收标准核实证据，满足后调用 `biu complete ID ROUND`，状态变为 `completed`。`ROUND` 使用 `status` 给出的当前轮次。
+`succeeded` 表示 Worker 调用成功并收到非空最终回复。Router 对照原目标、授权和验收标准核实证据，满足后调用 `biu complete ID ROUND`，状态变为 `completed`。`ROUND` 使用 `status` 给出的当前轮次。
 
 原交付有缺陷时，在任务原 `work_dir` 重开。输入只包含 `feedback`，写清复现、预期、实测与当前授权。原目标、目录范围、模式和 Worker 沿用。
 
@@ -185,14 +185,12 @@ printf '%s\n' '{"feedback":"节点首轮失败后没有重试。预期最大次�
 
 处于 `succeeded` 或 `completed` 时可重开，优先续接原会话。原轮次没有会话或会话已被后继任务取用时，重开会在原任务号下启动新会话。恢复 `failed` 或 `stopped` 的任务须显式加 `--fresh`。配置不匹配或实际续接失败时，先报告具体错误。当 Worker 名称、命令和可执行路径均相同，仅关闭 `supports_resume` 时，可显式加 `--fresh` 在原任务号下按单次模式返工，保留旧轮记录。改用不同命令时另建任务。
 
-首轮日志位于任务目录根。重开时首轮状态归档到 `rounds/1/state.json`，后续轮次的日志在 `rounds/N`。任务根的 `state.json` 和 `status` 都指向当前轮，`log_dir` 给出当前轮日志路径。
+返工时，biu 在发给 Worker 的任务中附上最近一次交付文本的开头，最多 1000 个字符。若该交付为旧版记录，则附上其摘要。首轮日志位于任务目录根。重开时首轮状态归档到 `rounds/1/state.json`，后续轮次的日志在 `rounds/N`。任务根的 `state.json` 和 `status` 都指向当前轮，`log_dir` 给出当前轮日志路径。
 
 ## 调用协议
 
 Worker 从标准输入读取 JSON。字段有 `task_id`、`round`、`mode`（`readonly` 或 `write`）、`goal`、`instructions`、`repositories` 和 `worker`。重开时另有 `feedback`，续接时另有 `resume_from` 和 `resume_from_round`。执行和写入范围以本轮请求为准。
 
-标准输出提供最终 JSON，诊断写到标准错误。使用原生执行协议时，从 CLI 的最终回复读取 JSON。结果中的 `summary` 是非空结论，`evidence` 是至少含一条非空字符串的数组，`untested` 是可选的未测项数组。
+Worker 直接给出非空 UTF-8 文本，写明结论、可核对的证据和未测项，可使用 Markdown。普通 Worker 将最终回复写到标准输出，诊断写到标准错误。使用原生执行协议时，biu 按 CLI 协议校验事件并取得最终回复。
 
-```json
-{"summary":"缺列时报告全部列名","evidence":["运行缺列样例，退出码为 1，输出包含缺少的两列"],"untested":["大文件导入"]}
-```
+biu 将完整回复保存在 `result.text` 和本轮 `worker.stdout.log`。历史记录中的 `result.summary`、`result.evidence`、`result.untested` 和 `worker.stdout.json` 仍可读取。

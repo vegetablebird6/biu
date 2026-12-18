@@ -1,28 +1,30 @@
 package worker
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 type Result struct {
-	Summary  string   `json:"summary"`
-	Evidence []string `json:"evidence"`
+	Text     string   `json:"text,omitempty"`
+	Summary  string   `json:"summary,omitempty"`
+	Evidence []string `json:"evidence,omitempty"`
 	Untested []string `json:"untested,omitempty"`
 }
 
 func ParseResult(raw []byte) (Result, error) {
-	var result Result
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return result, fmt.Errorf("invalid worker result: %w", err)
+	text := string(raw)
+	if err := validateResultText(text); err != nil {
+		return Result{}, err
 	}
-	return result, result.Validate()
+	return Result{Text: text}, nil
 }
 
 func (result Result) Validate() error {
+	if result.Text != "" {
+		return validateResultText(result.Text)
+	}
 	if strings.TrimSpace(result.Summary) == "" || len(result.Evidence) == 0 {
 		return errors.New("worker result requires a nonempty summary and a nonempty evidence array")
 	}
@@ -34,14 +36,12 @@ func (result Result) Validate() error {
 	return nil
 }
 
-func FencedJSON(raw []byte) []byte {
-	open, content, ok := bytes.Cut(bytes.TrimSpace(raw), []byte("\n"))
-	if !ok || !bytes.Equal(bytes.TrimSpace(open), []byte("```json")) {
-		return nil
+func validateResultText(text string) error {
+	if !utf8.ValidString(text) {
+		return errors.New("worker result is not valid UTF-8")
 	}
-	payload, closed := bytes.CutSuffix(content, []byte("\n```"))
-	if !closed || !json.Valid(payload) {
-		return nil
+	if strings.TrimSpace(text) == "" {
+		return errors.New("worker result is empty")
 	}
-	return append(bytes.Clone(bytes.TrimSpace(payload)), '\n')
+	return nil
 }

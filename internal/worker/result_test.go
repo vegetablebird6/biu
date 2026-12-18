@@ -1,27 +1,21 @@
 package worker
 
-import (
-	"testing"
-)
+import "testing"
 
-func TestFencedWorkerJSONRequiresOneValue(t *testing.T) {
-	const result = `{"summary":"checked","evidence":["Read sample.go"]}`
-	wrap := func(body string) string { return "```json\n" + body + "\n```" }
-	if got := string(FencedJSON([]byte(wrap(result)))); got != result+"\n" {
-		t.Fatalf("valid fenced result: got %q", got)
-	}
+func TestParseResultPreservesText(t *testing.T) {
 	for _, raw := range []string{
-		"intro\n" + wrap(result),
-		wrap(result) + "\nconclusion",
-		wrap(result) + "\n" + wrap(result),
-		wrap(result + "\n" + result),
-		wrap(wrap(result)),
-		"```plain\n" + result + "\n```",
-		"```json\n" + result,
-		wrap("{"),
+		"  检查完成。\r\n",
+		"{}",
+		"```json\n" + `{"message":"a "quoted" value"}` + "\n```\n",
 	} {
-		if got := FencedJSON([]byte(raw)); got != nil {
-			t.Errorf("invalid fenced output %q yielded %q", raw, got)
+		got, err := ParseResult([]byte(raw))
+		if err != nil || got.Text != raw || got.Summary != "" || len(got.Evidence) != 0 {
+			t.Errorf("ParseResult(%q) = %+v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"", " \r\n\t　", "\xff"} {
+		if _, err := ParseResult([]byte(raw)); err == nil {
+			t.Errorf("ParseResult(%q) succeeded", raw)
 		}
 	}
 }

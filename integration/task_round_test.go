@@ -3,16 +3,73 @@
 package integration
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"biu/internal/fsutil"
+	"biu/internal/task"
 	"biu/internal/worker"
 )
 
 const defectFeedback = `{"feedback":"Reproduce the original defect, correct answer.txt only, and run its original check."}`
+
+func testFreshReopenContext(t *testing.T, binary string) {
+	t.Run("text excerpt", func(t *testing.T) {
+		f := newFixture(t, binary, "pass")
+		prefix := strings.Repeat("验", 1000)
+		reply := prefix + "截断后的内容"
+		f.setConfig([]string{"/bin/sh", "-c", `printf '%s' "$1"`, "fixture", reply}, 0)
+		id := f.command(initialGoal, "--wait", "run", "--write")
+		first := f.state(id)
+		f.command("", "complete", id, "1")
+		f.command(defectFeedback, "--wait", "reopen", id, "1", "--fresh")
+		next := f.input(f.state(id))
+		want := f.input(first).Goal + "\n\n第 1 轮交付摘录\n" + prefix + "…"
+		if next.Goal != want || next.Feedback == "" {
+			t.Fatalf("fresh input lost its goal, feedback, or bounded excerpt: %+v", next)
+		}
+		view, err := task.OpenTaskView()
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := view.Detail(id, 1)
+		if err != nil || history.Status != "completed" || history.Result == nil || history.Result.Text != reply {
+			t.Fatalf("historical text result: %+v (%v)", history, err)
+		}
+		assertFile(t, filepath.Join(first.LogDir, "worker.stdout.log"), reply)
+	})
+
+	t.Run("legacy summary", func(t *testing.T) {
+		f := newFixture(t, binary, "pass")
+		id := f.command(initialGoal, "--wait", "run", "--write")
+		first := f.state(id)
+		statePath := filepath.Join(first.LogDir, "state.json")
+		var stored map[string]json.RawMessage
+		if err := fsutil.ReadJSON(statePath, &stored); err != nil {
+			t.Fatal(err)
+		}
+		const legacy = `{"summary":"legacy summary","evidence":["legacy evidence"],"untested":["legacy untested"]}`
+		stored["result"] = json.RawMessage(legacy)
+		if err := fsutil.WriteJSON(statePath, stored); err != nil {
+			t.Fatal(err)
+		}
+		f.command("", "complete", id, "1")
+		f.command(defectFeedback, "--wait", "reopen", id, "1", "--fresh")
+		if input := f.input(f.state(id)); input.Goal != f.input(first).Goal+"\n\n第 1 轮交付摘要\nlegacy summary" {
+			t.Fatalf("fresh input lost the legacy summary: %+v", input)
+		}
+		var legacyRound taskStatus
+		if err := fsutil.ReadJSON(f.dir(id).path("rounds", "1", "state.json"), &legacyRound); err != nil || legacyRound.Status != "completed" ||
+			legacyRound.Result == nil || legacyRound.Result.Text != "" || legacyRound.Result.Summary != "legacy summary" ||
+			len(legacyRound.Result.Evidence) != 1 || legacyRound.Result.Evidence[0] != "legacy evidence" ||
+			len(legacyRound.Result.Untested) != 1 || legacyRound.Result.Untested[0] != "legacy untested" {
+			t.Fatalf("historical legacy result: %+v (%v)", legacyRound, err)
+		}
+	})
+}
 
 func testRoundConflicts(t *testing.T, binary string) {
 	f := newFixture(t, binary, "pass")
@@ -47,7 +104,7 @@ func testRoundConflicts(t *testing.T, binary string) {
 	}
 	assertAbsent(t, f.dir(id).path("rounds"))
 	assertFile(t, f.dir(id).path("state.json"), string(stored))
-	assertFile(t, f.dir(id).path("worker.stdout.json"), fakeCodexDelivery+"\n")
+	assertFile(t, f.dir(id).path("worker.stdout.log"), fakeCodexDelivery+"\n")
 	calls := filepath.Join(f.control, "codex.calls")
 	assertFile(t, calls, "fresh\n")
 
@@ -102,7 +159,7 @@ func testRoundConflicts(t *testing.T, binary string) {
 	}
 	f.reject(defectFeedback, "", "reopen", id, "2")
 	assertFile(t, f.dir(id).path("rounds", "1", "state.json"), string(stored))
-	assertFile(t, f.dir(id).path("worker.stdout.json"), fakeCodexDelivery+"\n")
+	assertFile(t, f.dir(id).path("worker.stdout.log"), fakeCodexDelivery+"\n")
 	assertPortableFile(t, filepath.Join(nextLogs, "worker.stderr.log"), "fixture call: resume "+first.SessionID)
 	assertFile(t, calls, wantCalls)
 	f.command("", "delete", id)
@@ -154,7 +211,7 @@ func testReopenFailure(t *testing.T, binary string) {
 	assertFile(t, f.dir(id).path("rounds", "1", "state.json"), string(firstState))
 	assertFile(t, f.dir(id).path("rounds", "2", "state.json"), string(failedState))
 	assertFile(t, filepath.Join(failed.LogDir, "worker.stderr.log"), failedLog)
-	assertFile(t, filepath.Join(original.LogDir, "worker.stdout.json"), fakeCodexDelivery+"\n")
+	assertFile(t, filepath.Join(original.LogDir, "worker.stdout.log"), fakeCodexDelivery+"\n")
 	assertFile(t, calls, "fresh\nresume "+original.SessionID+"\nfresh\n")
 
 	newID := f.command(`{"goal":"Add a separate report for monthly usage"}`, "--wait", "run", "--write")
@@ -212,7 +269,7 @@ func testInterruptedReopen(t *testing.T, binary string) {
 	if recovered.Round != 2 || recovered.LogDir != next || f.input(recovered).Feedback == "" {
 		t.Fatalf("interrupted reopen did not start the requested round: %+v", recovered)
 	}
-	assertFile(t, filepath.Join(first.LogDir, "worker.stdout.json"), fakeCodexDelivery+"\n")
+	assertFile(t, filepath.Join(first.LogDir, "worker.stdout.log"), fakeCodexDelivery+"\n")
 	assertFile(t, calls, "fresh\nresume "+first.SessionID+"\n")
 
 	archives, err := filepath.Glob(filepath.Join(rounds, ".interrupted-2-*", "logs", "worker.input.json"))
@@ -251,6 +308,6 @@ func testReopenWithoutResumeSupport(t *testing.T, binary string) {
 	if latest.Round != 2 || latest.Status != "succeeded" || latest.SessionID != "" || latest.ResumeFrom != "" {
 		t.Fatalf("unexpected one-shot recovery: %+v", latest)
 	}
-	assertFile(t, f.dir(id).path("worker.stdout.json"), fakeCodexDelivery+"\n")
+	assertFile(t, f.dir(id).path("worker.stdout.log"), fakeCodexDelivery+"\n")
 	assertFile(t, calls, "fresh\none-shot\n")
 }
