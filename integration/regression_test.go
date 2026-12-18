@@ -54,10 +54,22 @@ func testRouterEntrypoint(t *testing.T, binary string) {
 	for _, obligation := range []string{
 		"原聊天交付", "不自行读新源码", "改业务文件或跑测试", "派发失败时也不代做",
 		"历史任务日志", "主动派 Worker", "独立取证", "本轮完整目标", "不递归派工", "--resume",
-		"零派发", "biu complete ID ROUND", "reopen ID ROUND", "重试没生效", "再加个退避策略",
+		"零派发", "biu complete ID ROUND",
 	} {
 		if !strings.Contains(rules, obligation) {
 			t.Errorf("loaded rules omit Router/Worker obligation %q", obligation)
+		}
+	}
+	lines := strings.Split(rules, "\n")
+	for _, decision := range []struct{ condition, action string }{
+		{"新增或变更要求", "另建任务"},
+		{"原交付有可复现缺陷且已授权修复", "reopen ID ROUND"},
+	} {
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			_, rest, found := strings.Cut(line, decision.condition)
+			return found && strings.Contains(rest, decision.action)
+		}) {
+			t.Errorf("loaded rules must pair %q with %q", decision.condition, decision.action)
 		}
 	}
 	assertAbsent(t, filepath.Join(globalHome, "router"))
