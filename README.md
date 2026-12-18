@@ -38,7 +38,7 @@ biu 把聊天里的任务交给本机 Agent CLI。当前对话里的 Agent 是 *
 | --- | --- | --- |
 | `codex-worker` | [profiles/codex/config.json](profiles/codex/config.json) | [profiles/codex/custom.json](profiles/codex/custom.json)，`gpt-6.2-sol`，`medium` |
 | `traecli-worker` | [profiles/traecli/config.json](profiles/traecli/config.json) | [profiles/traecli/custom.json](profiles/traecli/custom.json)，`deepseek-v4.1-flash-1214`，`max` |
-| dsh | [profiles/dsh/config.json](profiles/dsh/config.json)，`dsh-worker`，默认 headless | [profiles/dsh/custom.json](profiles/dsh/custom.json)，`dsh-magpie-worker`，使用 `magpie` profile |
+| dsh-worker | [profiles/dsh/config.json](profiles/dsh/config.json)，`dsh-worker`，默认 headless | [profiles/dsh/custom.json](profiles/dsh/custom.json)，`dsh-magpie-worker`，使用 `magpie` profile |
 
 ### 手动安装
 
