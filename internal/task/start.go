@@ -60,7 +60,7 @@ func start(home string, in io.Reader, mode, source string) (task, error) {
 		r.Worker = prior.Worker
 		s.ResumeRound = prior.round()
 	}
-	cfg, s.Worker, err = cfg.ForTask(r.Worker)
+	cfg, s.Worker, err = cfg.ForTask(r.Worker, mode)
 	if err != nil {
 		return "", err
 	}

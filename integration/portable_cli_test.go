@@ -62,7 +62,8 @@ func TestPortableCLI(t *testing.T) {
 		return status
 	}
 	cfg := worker.Config{
-		DefaultWorker: "one-shot",
+		DefaultWorker:         "one-shot",
+		DefaultReadonlyWorker: "ephemeral",
 		Workers: []worker.Definition{
 			{Name: "one-shot", Command: []string{ordinary}},
 			{Name: "resumable", Command: []string{ordinary, "exec", "-s", "{sandbox}", "-"}, SupportsResume: true},
@@ -148,10 +149,10 @@ func TestPortableCLI(t *testing.T) {
 		if runtime.GOOS != "darwin" {
 			t.Skip("mock read-only Worker relies on the macOS system sandbox")
 		}
-		readID := start(`{"goal":"read only","worker":"ephemeral"}`, "--wait", "run", "--readonly")
+		readID := invoke("read only", "--wait", "run", "--readonly")
 		review := status(readID)
-		if review.Status != "succeeded" || review.ResumeTask != "" || review.SessionID != "" {
-			t.Fatalf("ephemeral read-only task unexpectedly has a native session: %+v", review)
+		if review.Status != "succeeded" || review.Worker != "ephemeral" || review.ResumeTask != "" || review.SessionID != "" {
+			t.Fatalf("read-only task did not use the ephemeral default: %+v", review)
 		}
 		assertPortableFile(t, filepath.Join(review.LogDir, "worker.command.json"), `"session_mode": "one-shot"`)
 		assertPortableFile(t, filepath.Join(review.LogDir, "worker.command.json"), `"read_only_guard": "macos-sandbox"`)
@@ -160,9 +161,13 @@ func TestPortableCLI(t *testing.T) {
 			t.Fatalf("readonly wrote to the repository: %v", err)
 		}
 	})
+	cfg.DefaultWriteWorker = "resumable"
+	if err := fsutil.WriteJSON(filepath.Join(home, "config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
 	fallbackID := start(`{"feedback":"Correct the original delivery using its original scope."}`, "--wait", "reopen", fencedID, "1")
 	fallback := status(fallbackID)
-	if fallbackID != fencedID || fallback.Round != 2 || fallback.Status != "succeeded" ||
+	if fallbackID != fencedID || fallback.Round != 2 || fallback.Status != "succeeded" || fallback.Worker != "one-shot" ||
 		fallback.ResumeFrom != "" || fallback.SessionID != "" || fallback.LogDir != filepath.Join(fenced.LogDir, "rounds", "2") {
 		t.Fatalf("one-shot reopen did not preserve the task with a new dispatch: %+v", fallback)
 	}
@@ -171,9 +176,9 @@ func TestPortableCLI(t *testing.T) {
 
 	const firstGoal = "给节点加失败重试"
 	const followUpGoal = "给节点加失败重试，并增加退避策略"
-	firstID := start(`{"goal":"`+firstGoal+`","worker":"resumable"}`, "--wait", "run", "--write")
+	firstID := invoke(firstGoal, "--wait", "run", "--write")
 	first := status(firstID)
-	if first.Round != 1 || first.Status != "succeeded" || first.ResumeTask != firstID || first.SessionID == "" {
+	if first.Round != 1 || first.Status != "succeeded" || first.Worker != "resumable" || first.ResumeTask != firstID || first.SessionID == "" {
 		t.Fatalf("resumable result: %+v", first)
 	}
 	if got := invoke("", "complete", firstID, "1"); got != "completed" {
@@ -183,9 +188,13 @@ func TestPortableCLI(t *testing.T) {
 	if first.Status != "completed" || first.ResumeTask != firstID {
 		t.Fatalf("completed result: %+v", first)
 	}
+	cfg.DefaultWriteWorker = "one-shot"
+	if err := fsutil.WriteJSON(filepath.Join(home, "config.json"), cfg); err != nil {
+		t.Fatal(err)
+	}
 	secondID := invoke(followUpGoal, "--wait", "run", "--write", "--resume", first.ResumeTask)
 	second := status(secondID)
-	if secondID == firstID || second.Round != 1 || second.Status != "succeeded" || second.ResumeFrom != firstID || second.ResumeRound != 1 ||
+	if secondID == firstID || second.Round != 1 || second.Status != "succeeded" || second.Worker != "resumable" || second.ResumeFrom != firstID || second.ResumeRound != 1 ||
 		second.ResumeTask != secondID || second.SessionID != first.SessionID {
 		t.Fatalf("resumed result: %+v (source %+v)", second, first)
 	}

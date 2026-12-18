@@ -107,7 +107,7 @@ func reopenTask(home, id string, round int, fresh bool, in io.Reader) (task, err
 	if err != nil {
 		return "", err
 	}
-	cfg, _, err = cfg.ForTask(prior.Worker)
+	cfg, _, err = cfg.ForTask(prior.Worker, prior.Mode)
 	if err != nil {
 		return "", err
 	}

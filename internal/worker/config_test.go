@@ -13,7 +13,7 @@ import (
 
 func TestWorkerSelection(t *testing.T) {
 	cfg := Config{Workers: []Definition{{Name: "one", Command: []string{"agent", "{sandbox}", "{action}"}}}, DefaultWorker: "one"}
-	frozen, name, err := cfg.ForTask("")
+	frozen, name, err := cfg.ForTask("", ModeReadonly)
 	if err != nil || name != "one" || len(frozen.Workers) != 1 {
 		t.Fatalf("frozen %+v: %v", frozen, err)
 	}
@@ -22,17 +22,54 @@ func TestWorkerSelection(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", mode, got, want)
 		}
 	}
-	if _, _, err := cfg.ForTask("missing"); err == nil {
+	if _, _, err := cfg.ForTask("missing", ModeWrite); err == nil {
 		t.Fatal("unknown override accepted")
 	}
 	cfg.DefaultWorker = "missing"
-	if _, _, err := cfg.ForTask("one"); err == nil {
+	if _, _, err := cfg.ForTask("one", ModeWrite); err == nil {
 		t.Fatal("unknown default accepted")
 	}
 	cfg.DefaultWorker = "one"
 	cfg.Workers = append(cfg.Workers, cfg.Workers[0])
-	if _, _, err := cfg.ForTask(""); err == nil {
+	if _, _, err := cfg.ForTask("", ModeWrite); err == nil {
 		t.Fatal("duplicate name accepted")
+	}
+}
+
+func TestWorkerModeDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, readonly, write, requested, want, errorField string
+	}{
+		{name: "readonly default", mode: ModeReadonly, readonly: "reader", write: "writer", want: "reader"},
+		{name: "write default", mode: ModeWrite, readonly: "reader", write: "writer", want: "writer"},
+		{name: "readonly fallback", mode: ModeReadonly, write: "writer", want: "common"},
+		{name: "write fallback", mode: ModeWrite, readonly: "reader", want: "common"},
+		{name: "named Worker", mode: ModeWrite, readonly: "reader", write: "writer", requested: "reader", want: "reader"},
+		{name: "invalid readonly reference", mode: ModeWrite, readonly: "missing", requested: "writer", errorField: "default_readonly_worker"},
+		{name: "invalid write reference", mode: ModeReadonly, write: "missing", errorField: "default_write_worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{
+				DefaultWorker:         "common",
+				DefaultReadonlyWorker: tc.readonly,
+				DefaultWriteWorker:    tc.write,
+				Workers: []Definition{
+					{Name: "common", Command: []string{"agent"}},
+					{Name: "reader", Command: []string{"agent"}},
+					{Name: "writer", Command: []string{"agent"}},
+				},
+			}
+			frozen, name, err := cfg.ForTask(tc.requested, tc.mode)
+			if tc.errorField != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errorField) {
+					t.Fatalf("error = %v, want invalid %s reference", err, tc.errorField)
+				}
+				return
+			}
+			if err != nil || name != tc.want || len(frozen.Workers) != 1 || frozen.Workers[0].Name != tc.want {
+				t.Fatalf("selected %q from %+v, want %q (%v)", name, frozen.Workers, tc.want, err)
+			}
+		})
 	}
 }
 
@@ -119,7 +156,7 @@ func TestWorkerConfigExamples(t *testing.T) {
 
 	check := func(t *testing.T, cfg Config, requested string, want workerExample) {
 		t.Helper()
-		selected, name, err := cfg.ForTask(requested)
+		selected, name, err := cfg.ForTask(requested, ModeReadonly)
 		if err != nil || name != want.name || len(selected.Workers) != 1 {
 			t.Fatalf("select %q: wanted %s, got %q (%v)", requested, want.name, name, err)
 		}

@@ -2,7 +2,9 @@
 
 ## 配置格式
 
-配置文件包含 `workers` 和 `default_worker`。`name` 是点名和设置 `default_worker` 时使用的唯一名称，例如 `codex-worker`、`traecli-worker` 或 `dsh-worker`。`command` 是启动受信任程序的参数数组，第一项为 CLI 的绝对路径或 `PATH` 中的命令名。多个条目可以共用同一个 `command`。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
+配置文件必须包含 `workers` 和 `default_worker`。`name` 是点名和设置默认 Worker 时使用的唯一名称，例如 `codex-worker`、`traecli-worker` 或 `dsh-worker`。`command` 是启动受信任程序的参数数组，第一项为 CLI 的绝对路径或 `PATH` 中的命令名。多个条目可以共用同一个 `command`。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
+
+新任务未点名时，只读用 `default_readonly_worker`，读写用 `default_write_worker`。对应字段未设置或为空时，回退到 `default_worker`。`default_worker` 和所有非空的专用默认项都必须引用已配置的 Worker。续接和重开沿用原 Worker，并检查原有会话与命令配置是否仍然兼容。
 
 - `{action}` 展开为 `readonly` 或 `write`。
 - `{sandbox}` 展开为 `read-only` 或 `workspace-write`。
@@ -14,7 +16,7 @@
 
 Worker 条目可设置 `"supports_resume": true`。省略或填 `false` 时每次开新会话。Codex 和 TRAE CLI 使用 `exec ... -s {sandbox} -`，通过 `--json` 输出事件、`-o FILE` 保存最后一条回复，并用 `exec resume` 按原生会话 ID 续接。dsh 使用下文的 headless 协议。随包示例均启用续接。biu 会拒绝不兼容的命令参数，`true` 和 `--ephemeral` 同时使用也会直接报错。只读任务仍需通过本平台的受信任程序、路径和权限校验。
 
-Codex 和 TRAE CLI 的 `config.json` 沿用本机设置，`custom.json` 显式指定模型和思考强度。`default_worker` 选择 Worker 条目。配置文件及多 Worker 合并示例见 [README](README.md#选择-worker-配置)。
+Codex 和 TRAE CLI 的 `config.json` 沿用本机设置，`custom.json` 显式指定模型和思考强度。配置文件及多 Worker 合并示例见 [README](README.md#配置多个-worker)。
 
 biu 校验原生只读参数并禁止自动升权。用户负责选择信任的 CLI 和包装脚本，确保它们执行原生只读约束。原生沙箱不可用时任务报错。biu 保留 CLI 的规则和工具设置，可能在沙箱之外运行的 MCP、插件和其他外部工具由用户和 CLI 管理权限。
 

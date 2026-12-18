@@ -144,7 +144,9 @@ sequenceDiagram
 
 默认配置为 `~/.biu/config.json`。设置 `BIU_HOME` 可切换任务目录，优先读取其中的配置，再回退到默认配置。设置 `BIU_CONFIG` 可明确指定配置文件。任务目录应放在业务工作区之外。
 
-`default_worker` 选择默认的 Worker 条目。随包示例均启用 `supports_resume`。Codex 和 TRAE CLI 可在 `command` 中显式指定供应商、模型和思考强度。
+新任务未点名时，`--readonly` 和 `--write` 分别使用可选的 `default_readonly_worker` 和 `default_write_worker`。对应字段未设置或为空时使用 `default_worker`。用户点名时优先使用指定条目。续接和重开沿用原 Worker。
+
+随包示例均启用 `supports_resume`。Codex 和 TRAE CLI 可在 `command` 中显式指定供应商、模型和思考强度。
 
 原生只读任务依赖所配置的 CLI 执行只读权限。请使用你信任的 CLI 和包装脚本。各平台的路径要求和只读保护见 [Worker 接入指南](WORKERS.md#配置格式)。
 
@@ -192,6 +194,15 @@ sequenceDiagram
 ```
 
 把 `default_worker` 改为 `traecli-worker` 即可切换默认 Worker。也可以在聊天中说「这次用 `traecli-worker` 核对安装说明」，仅本次使用指定的已配置 Worker。
+
+在上面配置的顶层加入以下两个字段，可默认用 Codex 做只读任务，用 TRAE CLI 做读写任务。保留 `default_worker` 作为对应模式未指定默认 Worker 时的回退。
+
+```json
+{
+  "default_readonly_worker": "codex-worker",
+  "default_write_worker": "traecli-worker"
+}
+```
 
 在解压目录或源码目录可以 [临时指定示例配置试跑一次只读任务](WORKERS.md#试跑-trae-cli)。
 

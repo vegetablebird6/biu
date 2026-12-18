@@ -41,7 +41,7 @@ Skill 负责识别调用并运行 `biu router-rules`。命令返回本机调用�
 
 ## Worker 如何替换
 
-用户在 `~/.biu/config.json` 里用 `name` 给 Worker 命名，用 `command` 指定实际运行的 CLI 和参数。新派工默认使用 `default_worker`，用户点名时只接受已配置的名称。Router 无需逐轮询问。
+用户在 `~/.biu/config.json` 里用 `name` 给 Worker 命名，用 `command` 指定实际运行的 CLI 和参数。新任务优先使用用户点名的 Worker，未点名时按只读或读写模式选择 `default_readonly_worker` 或 `default_write_worker`。对应字段未配置时使用 `default_worker`。续接和重开按原任务记录选择 Worker。Router 无需逐轮询问。
 
 **选 Worker 和选模型是两件事。** 首次安装默认选 `codex-worker`。Codex 和 TRAE CLI 的 `config.json` 沿用本机 CLI 的供应商、模型和思考强度，`custom.json` 指定模型和思考强度。dsh 两份示例分别加载默认 headless 和指定的 `magpie` profile，模型由所选 profile 加载。升级保留个人配置。
 

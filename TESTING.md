@@ -18,7 +18,7 @@ go vet ./...
 | 技能入口 | `router-rules` 输出内置规则和实际命令前缀，任务数不变。 |
 | 只读范围 | 一次调用直接读取列出的目录或 worktree 现状，包括未提交文件。首项是实际工作目录，写入两处都被拒。 |
 | 写入和交付 | 写任务在指定的当前目录改动和自测。有效结果先为 `succeeded`。核实证据后 `complete ID ROUND` 标为 `completed`，过期轮次被拒绝。缺少结果或格式无效时标记失败。 |
-| 选择 Worker | 省略 `worker` 使用 `default_worker`，传入已配置的 `name` 时选用对应条目。随包示例均启用 `supports_resume`。 |
+| 选择 Worker | 新任务优先使用传入的 `worker`，否则按模式选择默认项，对应项为空时使用 `default_worker`。默认项引用未知 Worker 时拒绝派发。随包示例均启用 `supports_resume`。 |
 | 失败和停止 | 启动、退出、超时和结果校验失败保留具体原因，每次至多一次启动。前台等待对应本次派发。停止后保留已写文件和日志。 |
 | 会话续接 | 尚可续接的 `succeeded` 或 `completed` 任务返回 `resume_task`。`run --resume` 新建任务，保留来源的状态和证据。biu 校验范围、模式、Worker 和配置，显式续接失败直接报错。 |
 | 原交付返工 | `reopen ID ROUND` 保留原任务号、目标、工作目录、范围、模式和 Worker。首轮 `log_dir` 在任务根，重开后指向 `rounds/2`，首轮状态归档在 `rounds/1/state.json`。失败和停止后的恢复须用 `--fresh`。 |

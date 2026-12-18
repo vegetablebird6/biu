@@ -26,13 +26,15 @@ type Definition struct {
 }
 
 type Config struct {
-	Workers        []Definition `json:"workers,omitempty"`
-	DefaultWorker  string       `json:"default_worker,omitempty"`
-	TimeoutSeconds int          `json:"timeout_seconds,omitempty"`
+	Workers               []Definition `json:"workers,omitempty"`
+	DefaultWorker         string       `json:"default_worker,omitempty"`
+	DefaultReadonlyWorker string       `json:"default_readonly_worker,omitempty"`
+	DefaultWriteWorker    string       `json:"default_write_worker,omitempty"`
+	TimeoutSeconds        int          `json:"timeout_seconds,omitempty"`
 }
 
 // Freeze the selected worker and timeout for this dispatch.
-func (c Config) ForTask(requested string) (Config, string, error) {
+func (c Config) ForTask(requested, mode string) (Config, string, error) {
 	names := make(map[string]Definition, len(c.Workers))
 	for _, w := range c.Workers {
 		if strings.TrimSpace(w.Name) == "" || w.Name != strings.TrimSpace(w.Name) || len(w.Command) == 0 || strings.TrimSpace(w.Command[0]) == "" {
@@ -46,9 +48,21 @@ func (c Config) ForTask(requested string) (Config, string, error) {
 	if _, ok := names[c.DefaultWorker]; !ok {
 		return Config{}, "", fmt.Errorf("default_worker %q must name a configured worker", c.DefaultWorker)
 	}
+	if _, ok := names[c.DefaultReadonlyWorker]; !ok && c.DefaultReadonlyWorker != "" {
+		return Config{}, "", fmt.Errorf("default_readonly_worker %q must name a configured worker", c.DefaultReadonlyWorker)
+	}
+	if _, ok := names[c.DefaultWriteWorker]; !ok && c.DefaultWriteWorker != "" {
+		return Config{}, "", fmt.Errorf("default_write_worker %q must name a configured worker", c.DefaultWriteWorker)
+	}
 	name := requested
 	if name == "" {
 		name = c.DefaultWorker
+		switch {
+		case mode == ModeReadonly && c.DefaultReadonlyWorker != "":
+			name = c.DefaultReadonlyWorker
+		case mode == ModeWrite && c.DefaultWriteWorker != "":
+			name = c.DefaultWriteWorker
+		}
 	}
 	worker, ok := names[name]
 	if !ok {
@@ -56,6 +70,8 @@ func (c Config) ForTask(requested string) (Config, string, error) {
 	}
 	c.Workers = []Definition{worker}
 	c.DefaultWorker = name
+	c.DefaultReadonlyWorker = ""
+	c.DefaultWriteWorker = ""
 	return c, name, nil
 }
 
