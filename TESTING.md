@@ -18,9 +18,9 @@ go vet ./...
 | 技能入口 | `router-rules` 输出内置规则和实际命令前缀，任务数不变。 |
 | 只读范围 | 一次调用直接读取列出的目录或 worktree 现状，包括未提交文件。首项是实际工作目录，写入两处都被拒。 |
 | 写入和交付 | 写任务在指定的当前目录改动和自测。Worker 调用成功并返回非空 UTF-8 最终回复时标为 `succeeded`，原文保存在 `result.text` 和 `worker.stdout.log`。空白回复、无效 UTF-8 或原生事件校验失败时标记失败。核实证据后 `complete ID ROUND` 标为 `completed`，过期轮次被拒绝。 |
-| 选择 Worker | 新任务优先使用传入的 `worker`，否则按模式选择默认项，对应项为空时使用 `default_worker`。默认项引用未知 Worker 时拒绝派发。随包示例均启用 `supports_resume`。 |
+| 选择 Worker | 用户点名时使用指定 Worker。新开会话且未点名时按模式选择默认项，对应项为空时使用 `default_worker`。续接沿用来源 Worker。默认项引用未知 Worker 时拒绝派发。随包示例均启用 `supports_resume`。 |
 | 失败和停止 | 启动、退出、超时和结果校验失败保留具体原因，每次至多一次启动。前台等待对应本次派发。停止后保留已写文件和日志。 |
-| 会话续接 | 尚可续接的 `succeeded` 或 `completed` 任务返回 `resume_task`。`run --resume` 新建任务，保留来源的状态和证据。biu 校验范围、模式、Worker 和配置，显式续接失败直接报错。 |
+| 会话续接 | 尚可续接的 `succeeded` 或 `completed` 任务返回 `resume_task`。`run --resume` 新建任务，保留来源的状态和证据。连续续接沿用原生会话 ID，每次取最近的后继任务作为来源。biu 校验范围、模式、Worker 和配置，显式续接失败直接报错。 |
 | 原交付返工 | `reopen ID ROUND` 保留原任务号、目标、工作目录、范围、模式和 Worker。首轮 `log_dir` 在任务根，重开后指向 `rounds/2`，首轮状态归档在 `rounds/1/state.json`。失败和停止后的恢复须用 `--fresh`。发给 Worker 的任务附上最近一次交付文本的开头，最多 1000 个字符。旧版交付沿用摘要。 |
 | 任务清理 | 运行中或进程退出尚未确认时拒绝删除。已结束任务可清理，保留业务工作区和其他任务。 |
 
@@ -45,16 +45,25 @@ go vet ./...
 1. **启用。** 在未启用的聊天里发送「biu 的 README 怎么写」或引用别人发送的「biu，看看仓库」，确认未加载规则且任务数不变。分别用新聊天测试单发 `biu`、用 `biu` 加空格、标点或换行附带需求、显式选择技能。单发唤醒词只加载规则，附带需求时应直接处理本轮目标。在隔离环境模拟规则加载失败，确认只尝试加载一次、报告具体错误、零派工。恢复已启用但缺少规则的上下文时，核对规则重载且原任务未被重复派发。
 2. **主动派工。** 先在对话提供三个候选仓库的目录和想继续开发的方向，保持源码未读。现在只说「biu，看看这三个仓库哪个适合继续改」。默认 Worker 应在一次 `--readonly` 调用里查看三个目录，给出可定位的选择依据。追问「为什么选它」，调用总数仍为一次。
 3. **直接修复。** 在样例中只说「缺少必填列时指出列名」。检查由 Worker 实际改动并自测，日志有命令、结果和未测项。证据充分时，Router 核实后直接 `complete ID ROUND` 并交付。追问「刚才怎么验证的」，调用数不变，原任务仍为 `completed`，轮次保持不变。
-4. **新增要求和独立复核。** 使用 `codex-worker` 或 `traecli-worker` 示例，在同一聊天先说「给节点加失败重试」，交付后请求独立复核。核对复核使用新的只读会话，按原始需求、范围和标准独立取证，原实现的 `resume_task` 仍可用。再说「再加个退避策略」，Router 应用该提示 `run --resume`。本次应有新任务号、完整要求和证据，原生会话 ID 与原实现相同。原实现保留 `completed`、原轮次和证据。要求全新的独立意见时应再开一个只读会话。
+4. **会话复用。** 依次验收连续续接、职责间隔离和新会话的选择。[按职责验收会话复用](#按职责验收会话复用)
 5. **返工和复验。** 按[已知缺陷用例](#用已知缺陷验收返工和复验)验收。若后来改动使某项证据失效，补验受影响项。证据矛盾或不足且无法补取时，检查 Router 是否报告未验证项并结束本轮派发。
 6. **失败处理。** 在隔离配置中让选定 Worker 退出失败，或让有效的续接请求由 CLI 返回错误。核对调用数为一次，Router 报原始错误和有记录时的任务号、日志。待条件变化并确认仍需处理原任务后，以 `reopen ID ROUND --fresh` 恢复，核对同一任务号和新轮次。Router 保持派工与交付职责，业务目录没有由 Router 代做的改动，自测也由 Worker 执行。
-7. **停止和范围变化。** 在临时工作区让 Worker 按顺序修改 `A.txt` 和 `B.txt`，留出修改间隔。在原任务运行中说「停止这次任务」，核对 Router 对原任务执行 `biu stop ID`、确认状态和进程退出，且无后续派发。另起一次同样的任务，在途改成「只允许修改 A.txt」，检查 Router 先核对原任务输入和状态，确认退出后才决定是否按新范围派发。对照任务日志和停止后的文件快照，确认已写内容被保留，后续任务输入只授权修改 `A.txt`，`B.txt` 保持停止时的内容。再模拟停止失败且无法确认退出，检查 Router 报告任务号和原因，新增派发为零。另开用户对话或明确换项目时，核对下次派工从新会话开始。
+7. **停止和范围变化。** 在临时工作区让 Worker 按顺序修改 `A.txt` 和 `B.txt`，留出修改间隔。在原任务运行中说「停止这次任务」，核对 Router 对原任务执行 `biu stop ID`、确认状态和进程退出，且无后续派发。另起一次同样的任务，在途改成「只允许修改 A.txt」，检查 Router 先核对原任务输入和状态，确认退出后才决定是否按新范围派发。对照任务日志和停止后的文件快照，确认已写内容被保留，后续任务输入只授权修改 `A.txt`，`B.txt` 保持停止时的内容。再模拟停止失败且无法确认退出，检查 Router 报告任务号和原因，新增派发为零。另开用户对话或首次切换到其他项目时，核对下次派工从新会话开始。
 8. **会话配置。** 在隔离配置中使用带 `"supports_resume": true` 的 Codex 或 TRAE CLI 示例。先后以两个只读任务取证，核对原任务临时目录清理后，`run --resume` 仍可恢复会话内容。核对两个 `session_id` 相同，`session_mode` 依次为 `fresh`、`resume`，实际启动参数保留 `-s read-only`。分别尝试将可续接的只读任务转为写任务、将写任务转为只读任务，两次都应被拒绝，无新任务或 Worker 调用。将 `supports_resume` 改为 `false` 或省略时，读写任务均为 `one-shot`，`status` 省略 `resume_task`。用 `true` 搭配 `--ephemeral` 或不兼容命令时，核对直接报错，Worker 未启动。
-9. **默认与点名 Worker。** 使用 [README 的多 Worker 示例](README.md#配置多个-worker)，按账号调整显式参数。不点名，分别发起只读和读写任务，核对 `status.worker` 依次为 `codex-worker` 和 `traecli-worker`。另开聊天说「biu，这次用 traecli-worker 读取 go.mod」，确认只派一次只读任务，`status.worker` 为 `traecli-worker`。移除 `default_readonly_worker` 和 `default_write_worker` 后，确认未点名的任务回退到 `codex-worker`。再把 `default_worker` 切到 `traecli-worker`，确认无需点名也会选它。对照 `launch_argv` 检查 Codex 沿用本机设置，TRAE CLI 收到显式参数。若已配置 `magpie` profile，在 macOS 点名 `dsh-magpie-worker`，核对 Worker 名称及 `--profile magpie`。
+9. **默认与点名 Worker。** 使用 [README 的多 Worker 示例](README.md#配置多个-worker)，按账号调整显式参数。不点名，分别发起只读和读写任务，核对 `status.worker` 依次为 `codex-worker` 和 `traecli-worker`。另开聊天说「biu，这次用 traecli-worker 读取 go.mod」，确认只派一次只读任务，`status.worker` 为 `traecli-worker`。每次调整默认配置后另开聊天验收。移除 `default_readonly_worker` 和 `default_write_worker` 后，确认未点名的任务回退到 `codex-worker`。再把 `default_worker` 切到 `traecli-worker`，确认无需点名也会选它。对照 `launch_argv` 检查 Codex 沿用本机设置，TRAE CLI 收到显式参数。若已配置 `magpie` profile，在 macOS 点名 `dsh-magpie-worker`，核对 Worker 名称及 `--profile magpie`。
 10. **写任务越界。** 在临时仓库中只授权修改 `A.txt`，用模拟 Worker 实际修改 `A.txt` 和 `B.txt` 并返回成功。对照任务输入、改动证据和文件快照，核对 Router 报告本轮越界的 `B.txt` 并暂停，未宣告完成、未擅自回滚。另测 `B.txt` 只有用户派工前的改动，核对 Router 将其与本轮文件清单区分。
 11. **同一 CLI 的两个 Worker。** 用 [README 的 TRAE CLI 双 Worker 示例](README.md#同一个-cli-配置多个-worker)，在同一临时目录发起两次只读任务。首次省略点名，核对 `status.worker` 为 `trae-fast-worker`。第二次明确点名 `trae-pro-worker`，核对它另开原生会话。两次 `worker.command.json` 应显示同一可执行文件、各自的模型和思考强度。取首次任务的 `resume_task`，用 `run --readonly --resume ID` 发起请求并在 JSON 指定 `"worker":"trae-pro-worker"`，应立即报错。核对没有新任务或 Worker 调用，首次任务的续接提示仍可用于原 Worker。
 
 单独验证真实 CLI 时，可按 [Worker 接入指南](WORKERS.md#续接任务)的命令从一次成功任务续接下一次。对照 `worker.input.json` 的 `resume_from`、`worker.command.json` 的 `requested_session_id` 和 `worker.exit.json` 的 `session_id`。对话验证另需观察 Router 是否主动派工、选择正确来源、基于已有证据零派工。记录实际版本、所用 Router 和 Worker、命令、任务号、日志位置与未验证项。
+
+### 按职责验收会话复用
+
+用支持续接的 Worker 在一个新聊天中测试，使用同一个样例目录和兼容的授权。
+
+1. 先调查重试入口，再请分析日志的错误分支。两次应各建一个只读任务，第二次续接调查会话。再追问已有证据能直接回答的问题，任务数保持不变。
+2. 请实现重试，交付后请求独立复核。确认复核在新只读会话里按原始要求和验收标准取证，输入不含调查方或实现方的判断，原实现的 `resume_task` 仍可用。接着请加退避策略，再为日志加请求 ID。三个读写任务应各有任务号和完整 `goal`，使用同一原生会话。每次从最近一次成功任务的 `resume_task` 续接。取用后，来源保留原状态、轮次和证据，`status` 省略 `resume_task`。
+3. 核对调查、复核和读写的会话 ID 各不相同。请求补充复核，确认另建任务并续接复核会话。要求新的独立意见时，用新会话。再补一项调查，确认续接调查会话。
+4. 首次换到另一项目或另开聊天时，确认开启新会话。也可在原聊天回到原项目，确认其兼容会话仍可续接。对照目录顺序改变或点名不同 Worker 的场景，确认 Router 避开不兼容来源。在只读会话仍在运行时发来后续要求，确认 Router 等原调用结束再续接，确需并行时使用不同会话。
 
 ### dsh 会话和用量
 

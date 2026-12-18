@@ -4,7 +4,7 @@
 
 配置文件必须包含 `workers` 和 `default_worker`。`name` 是点名和设置默认 Worker 时使用的唯一名称，例如 `codex-worker`、`traecli-worker` 或 `dsh-worker`。`command` 是启动受信任程序的参数数组，第一项为 CLI 的绝对路径或 `PATH` 中的命令名。多个条目可以共用同一个 `command`。`timeout_seconds` 控制一次调用的超时，默认 1800 秒。
 
-新任务未点名时，只读用 `default_readonly_worker`，读写用 `default_write_worker`。对应字段未设置或为空时，回退到 `default_worker`。`default_worker` 和所有非空的专用默认项都必须引用已配置的 Worker。续接和重开沿用原 Worker，并检查原有会话与命令配置是否仍然兼容。
+新开会话且未点名时，只读用 `default_readonly_worker`，读写用 `default_write_worker`。对应字段未设置或为空时，回退到 `default_worker`。`default_worker` 和所有非空的专用默认项都必须引用已配置的 Worker。续接和重开沿用原 Worker，并检查原有会话与命令配置是否仍然兼容。
 
 - `{action}` 展开为 `readonly` 或 `write`。
 - `{sandbox}` 展开为 `read-only` 或 `workspace-write`。
@@ -159,9 +159,9 @@ Windows PowerShell
 
 ### 续接任务
 
-同主题、同范围、同模式的新增或变更要求另建任务。如果对应任务的 `status` 给出 `resume_task`，将该值传给 `run --resume` 并提供本轮完整 `goal`。多目录只读任务须按相同顺序传入 `repositories`。首次独立复核开新的只读任务和会话，修复后的复验可另建只读任务并按需续接原复核会话。biu 检查来源、模式、范围和 Worker 配置，拒绝跨权限续接。
+新增或变更要求另建任务。在同一个 Router 对话中，只读调查、读写和独立复核各自优先续接兼容会话。首次独立复核或需要新的独立意见时开新会话，后续复核或复验优先续接复核会话。职责和本轮授权由 Router 判断。biu 校验来源、模式、工作目录、有序目录范围和 Worker 配置。多目录只读任务须按相同顺序传入 `repositories`。
 
-`succeeded` 和 `completed` 的任务可提供 `resume_task`。原生会话被取用后，来源的续接提示移除，历史状态、结果和日志继续可查。显式续接失败会直接返回错误并结束本轮，无自动重试。
+查该会话最新任务的 `status`，将返回的 `resume_task` 传给 `run --resume`，提供本轮完整 `goal`。`succeeded` 和 `completed` 的任务可提供续接提示。来源被取用后续接提示移除，历史状态、结果和日志继续可查。后继任务成功后，用其 `status` 获取下一次的续接来源。显式续接失败会直接返回错误并结束本轮，无自动重试。
 
 例如已完成上面的临时目录写任务，先 `cd` 到上一段打印的「样例目录」，再执行以下命令。把 `task-123456` 换成实际任务号。
 

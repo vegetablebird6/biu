@@ -63,6 +63,9 @@ func testRouterEntrypoint(t *testing.T, binary string) {
 	lines := strings.Split(rules, "\n")
 	for _, decision := range []struct{ condition, action string }{
 		{"新增或变更要求", "另建任务"},
+		{"主题或目标变化", "run --resume"},
+		{"首次独立复核", "新开会话"},
+		{"后续复核和修复后的复验", "优先续接复核会话"},
 		{"原交付有可复现缺陷且已授权修复", "reopen ID ROUND"},
 	} {
 		if !slices.ContainsFunc(lines, func(line string) bool {

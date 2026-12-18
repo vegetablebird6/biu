@@ -168,6 +168,11 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	}
 	oldEvidence := filepath.Join(original.LogDir, "worker.stdout.log")
 
+	t.Setenv("BIU_TEST_CODEX_MODE", "")
+	investigation := f.command(`{"goal":"map the source files and test entry points"}`, "--wait", "run", "--readonly")
+	investigator := f.state(investigation)
+	checkCodexTask(t, investigator, "")
+
 	t.Setenv("BIU_TEST_CODEX_MODE", "review")
 	review := f.command(`{"goal":"independently check the implementation"}`, "--wait", "run", "--readonly")
 	reviewer := f.state(review)
@@ -175,7 +180,20 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 	if reviewer.SessionID == original.SessionID || reviewer.ResumeFrom != "" {
 		t.Fatalf("fresh review inherited the implementation session: %+v", reviewer)
 	}
+	if reviewer.SessionID == investigator.SessionID {
+		t.Fatalf("fresh review inherited the investigation session: %+v", reviewer)
+	}
 	f.command("", "complete", review, "1")
+	checkInvestigationHistory := captureResumeSource(t, f, investigation)
+	t.Setenv("BIU_TEST_CODEX_MODE", "")
+	followup := f.command(`{"goal":"identify where errors are reported"}`, "--wait", "run", "--readonly", "--resume", investigation)
+	followed := f.state(followup)
+	checkCodexTask(t, followed, investigator.SessionID)
+	if followed.ResumeFrom != investigation || f.input(followed).ResumeFrom != investigation {
+		t.Fatalf("investigation continuation selected the wrong history: %+v", followed)
+	}
+	checkInvestigationHistory()
+
 	before := f.taskIDs()
 	reviewStatus := f.command("", "status", review)
 	f.reject(initialGoal, "mode is readonly, requested write", "--wait", "run", "--write", "--resume", review)
@@ -214,8 +232,8 @@ func testCodexSeparateSessions(t *testing.T, binary string) {
 		t.Fatalf("review continuation selected the wrong history: %+v", checked)
 	}
 	assertFile(t, filepath.Join(checked.LogDir, "worker.stdout.log"), fakeRecheckDelivery+"\n")
-	if len(f.taskIDs()) != 3 || len(map[string]bool{implementation: true, review: true, recheck: true}) != 3 {
-		t.Fatalf("expected one task for the implementation and separate review calls, got %v", f.taskIDs())
+	if len(f.taskIDs()) != 5 || len(map[string]bool{implementation: true, investigation: true, review: true, followup: true, recheck: true}) != 5 {
+		t.Fatalf("expected separate tasks for the implementation, investigations, and reviews, got %v", f.taskIDs())
 	}
 	assertFile(t, f.dir(implementation).path("rounds", "1", "state.json"), string(firstState))
 	assertFile(t, oldEvidence, fakeCodexDelivery+"\n")

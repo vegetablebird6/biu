@@ -58,7 +58,7 @@ func TestRun(t *testing.T) {
 		testReadonlyWriteConcurrency(t, binary)
 	})
 	t.Run("delivery preserves a fenced JSON example", func(t *testing.T) { testFencedWorkerOutput(t, binary) })
-	t.Run("native sessions remain separate for implementation and review", func(t *testing.T) {
+	t.Run("native sessions remain separate for investigation, implementation, and review", func(t *testing.T) {
 		requireMacSandbox(t)
 		testCodexSeparateSessions(t, binary)
 	})

@@ -203,9 +203,22 @@ func TestPortableCLI(t *testing.T) {
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.input.json"), followUpGoal)
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.command.json"), first.SessionID)
 	assertPortableFile(t, filepath.Join(second.LogDir, "worker.exit.json"), first.SessionID)
+	assertPortableFile(t, filepath.Join(project, "answer.txt"), followUpGoal)
 	out, diag, err = call("can't reuse", "run", "--write", "--resume", firstID)
 	if err == nil || out != "" || !strings.Contains(diag, "already used") {
 		t.Fatalf("reused resume source: out=%q diag=%q err=%v", out, diag, err)
+	}
+
+	const nextGoal = "给日志加上请求 ID"
+	thirdID := invoke(nextGoal, "--wait", "run", "--write", "--resume", second.ResumeTask)
+	third := status(thirdID)
+	if thirdID == firstID || thirdID == secondID || third.Round != 1 || third.Status != "succeeded" ||
+		third.ResumeFrom != secondID || third.ResumeTask != thirdID || third.SessionID != first.SessionID ||
+		third.Result == nil || third.Result.Text != nextGoal {
+		t.Fatalf("third task did not use the latest source with a new goal: %+v", third)
+	}
+	if source := status(secondID); source.ResumeTask != "" || source.Status != second.Status {
+		t.Fatalf("status of the consumed second task: %+v", source)
 	}
 
 	resumable := cfg.Workers[1]
@@ -213,7 +226,7 @@ func TestPortableCLI(t *testing.T) {
 	if err := fsutil.WriteJSON(filepath.Join(home, "config.json"), cfg); err != nil {
 		t.Fatal(err)
 	}
-	out, diag, err = call("can't change policy", "--wait", "run", "--write", "--resume", secondID)
+	out, diag, err = call("can't change policy", "--wait", "run", "--write", "--resume", thirdID)
 	if err == nil || out != "" || !strings.Contains(diag, "configuration has changed") {
 		t.Fatalf("changed session policy: out=%q diag=%q err=%v", out, diag, err)
 	}
@@ -221,12 +234,12 @@ func TestPortableCLI(t *testing.T) {
 	if err := fsutil.WriteJSON(filepath.Join(home, "config.json"), cfg); err != nil {
 		t.Fatal(err)
 	}
-	out, diag, err = call("fail once", "--wait", "run", "--write", "--resume", secondID)
+	out, diag, err = call("fail once", "--wait", "run", "--write", "--resume", thirdID)
 	failed := status(strings.TrimSpace(out))
-	if err == nil || failed.Status != "failed" || failed.ResumeTask != "" || failed.ResumeFrom != secondID {
+	if err == nil || failed.Status != "failed" || failed.ResumeTask != "" || failed.ResumeFrom != thirdID {
 		t.Fatalf("failed dispatch: %+v diag=%q err=%v", failed, diag, err)
 	}
-	if source := status(secondID); source.ResumeTask != "" || source.SessionID != second.SessionID {
+	if source := status(thirdID); source.ResumeTask != "" || source.SessionID != third.SessionID {
 		t.Fatalf("status for consumed source after failed resume: %+v", source)
 	}
 	assertPortableFile(t, filepath.Join(failed.LogDir, "worker.stderr.log"), "intentional worker failure")
@@ -292,7 +305,7 @@ func TestPortableCLI(t *testing.T) {
 	if current := status(secondID); current.Status != "succeeded" {
 		t.Fatalf("delete changed another task: %+v", current)
 	}
-	assertPortableFile(t, filepath.Join(project, "answer.txt"), followUpGoal)
+	assertPortableFile(t, filepath.Join(project, "answer.txt"), nextGoal)
 }
 
 func buildPortableProgram(t *testing.T, suffix, dir, output string) {
